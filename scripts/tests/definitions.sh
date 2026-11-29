@@ -2059,6 +2059,72 @@ CONF
   t_same "codex missing: council-doctor.sh stdout, the FAIL line for the planners" 1 "$_t_got"
   _t_got=$(grep -c '^  ok    planners: ' "$T_TMP/doctor-nocodex.out")
   t_same "codex missing: council-doctor.sh stdout, an ok line for the planners" 0 "$_t_got"
+
+  # The doctor's Tools section decides by what the seats' definitions run, not
+  # by the planners' names. Every pattern is anchored: council-doctor.sh prints
+  # 'claude plugin update' inside a FAIL line, so a bare "FAIL holding claude"
+  # would pass for the wrong reason.
+  # t_doctor_tools OUTFILE CONF PLANNERS PATH
+  t_doctor_tools() {
+    PATH=$4 TMPDIR="$T_TMP/tmp" COUNCIL_CONFIG="$2" COUNCIL_PLANNERS="$3" \
+      sh "$T_PLUGIN/scripts/council-doctor.sh" --root "$T_TMP/root" --no-model-check \
+      > "$T_TMP/$1" 2> /dev/null || true
+  }
+  # t_line_count FILE PATTERN [FIXED] -- lines of FILE matching the pattern,
+  # and, when FIXED is given, also holding that fixed string.
+  t_line_count() {
+    if [ -n "${3:-}" ]; then
+      grep -e "$2" "$T_TMP/$1" | grep -c -F -e "$3" || true
+    else
+      grep -c -e "$2" "$T_TMP/$1" || true
+    fi
+  }
+
+  # T1: the shipped config, claude missing, planners claude_alt and fable.
+  # The planners line FAILs with planner_claude_alt driving claude, and Tools
+  # must not call claude "not a configured planner" three lines later.
+  T_PATH_T1=$T_NOCLI
+  t_same "T1 fixture: no claude on the PATH" "" "$(PATH=$T_PATH_T1 command -v claude 2> /dev/null || true)"
+  t_doctor_tools doctor-t1.out "$T_SHIPPED" "claude_alt fable" "$T_PATH_T1"
+  t_same "T1: a FAIL line for claude holds planner_claude_alt" 1 "$(t_line_count doctor-t1.out '^  FAIL  claude is ' planner_claude_alt)"
+  t_same "T1: no line says not a configured planner" 0 "$(t_line_count doctor-t1.out 'not a configured planner')"
+
+  # T2: a project config that sources the plugin's and sets the planners to
+  # codex and gemini. It holds no claude followed by a space, so the doctor's
+  # used flag is 0; codex is installed here, so only the arbiter drives a
+  # missing claude.
+  F=$(t_conf doctor-t2 <<'CONF'
+COUNCIL_PLANNERS="codex gemini"
+. "$COUNCIL_PLUGIN_ROOT/config/council.conf"
+planner_gemini() {
+  gemini --model m > "$1"
+}
+CONF
+)
+  T_PATH_T2="$T_TMP/codexbin:$T_NOCLI"
+  t_same "T2 fixture: the config holds no claude followed by a space" 0 "$(grep -v '^[[:space:]]*#' "$F" | grep -c 'claude ' || true)"
+  t_same "T2 fixture: no claude on the PATH" "" "$(PATH=$T_PATH_T2 command -v claude 2> /dev/null || true)"
+  t_doctor_tools doctor-t2.out "$F" "codex gemini" "$T_PATH_T2"
+  t_same "T2: one FAIL line for claude, holding arbiter" 1 "$(t_line_count doctor-t2.out '^  FAIL  claude is not installed' arbiter)"
+
+  # T3: no seat drives codex, and codex is missing: a note, never a FAIL. The
+  # note's wording must not call a name in COUNCIL_PLANNERS "not a configured
+  # planner".
+  T_PATH_T3="$T_TMP/bin:$T_NOCLI"
+  t_same "T3 fixture: no codex on the PATH" "" "$(PATH=$T_PATH_T3 command -v codex 2> /dev/null || true)"
+  t_doctor_tools doctor-t3.out "$T_SHIPPED" "claude claude_alt" "$T_PATH_T3"
+  t_same "T3: no FAIL line for codex" 0 "$(t_line_count doctor-t3.out '^  FAIL  codex is ')"
+  t_same "T3: one note line for codex" 1 "$(t_line_count doctor-t3.out '^  note  codex is not installed')"
+  t_same "T3: one line is exactly the note for codex in the new wording" 1 "$(grep -c -x -F -e '  note  codex is not installed (no seat of this configuration names it in its definition)' "$T_TMP/doctor-t3.out" || true)"
+
+  # T4: planner_codex drives the missing codex. The FAIL this replaced named
+  # no function, so the planner_codex assertion held after the change only;
+  # the control that bracketed it, one line matching the anchored codex FAIL,
+  # was green before and is green now.
+  T_PATH_T4="$T_TMP/bin:$T_NOCLI"
+  t_doctor_tools doctor-t4.out "$T_SHIPPED" "claude codex" "$T_PATH_T4"
+  t_same "T4: one FAIL line for codex" 1 "$(t_line_count doctor-t4.out '^  FAIL  codex is ')"
+  t_same "T4: that FAIL line holds planner_codex" 1 "$(t_line_count doctor-t4.out '^  FAIL  codex is ' planner_codex)"
 fi
 
 echo
