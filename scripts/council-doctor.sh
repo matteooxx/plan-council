@@ -319,8 +319,15 @@ esac
 
 echo "Tools"
 # _COUNCIL_KNOWN_CLIS in lib.sh: the list the planners line above checks
-# definitions against. "Configured planner" below is still read from the
-# planner's name, not its definition; the planners line reads the definition.
+# definitions against. A tool that is not installed is a FAIL when a seat of
+# this configuration drives it: a function in FNS, the arbiter and every
+# planner, whose definition in effect names the tool, read as
+# council_check_clis reads it (council_body_in_effect, council_seat_clis), not
+# from the planner's name: planner_claude_alt drives claude. The arbiter
+# counts, because review refuses a missing CLI it drives. The FAIL does not
+# depend on used, a grep of the config's own text, which finds nothing in a
+# config that only sources the plugin's; used only picks the note when no
+# seat drives the tool.
 for tool in $_COUNCIL_KNOWN_CLIS; do
   if grep -v '^[[:space:]]*#' "$COUNCIL_CONFIG_USED" | grep -q "$tool "; then
     used=1
@@ -329,11 +336,22 @@ for tool in $_COUNCIL_KNOWN_CLIS; do
   fi
   if command -v "$tool" >/dev/null 2>&1; then
     ok "$tool: $("$tool" --version 2>/dev/null | head -n 1)"
-  elif [ "$used" -eq 1 ]; then
-    case " $COUNCIL_PLANNERS " in
-      *" $tool "*) bad "$tool is a configured planner but is not installed (see the no-Codex setup in the README)" ;;
-      *) note "$tool is not installed (not a configured planner)" ;;
+    continue
+  fi
+  _tl_drivers=""
+  for _tl_fn in $FNS; do
+    type "$_tl_fn" >/dev/null 2>&1 || continue
+    if council_seat_clis "$(council_body_in_effect "$_tl_fn")" | grep -qx "$tool"; then
+      _tl_drivers="$_tl_drivers $_tl_fn"
+    fi
+  done
+  if [ -n "$_tl_drivers" ]; then
+    case "$tool" in
+      codex) bad "$tool is not installed, and the definition of each of these seats names it:$_tl_drivers (see the no-Codex setup in the README)" ;;
+      *) bad "$tool is not installed, and the definition of each of these seats names it:$_tl_drivers" ;;
     esac
+  elif [ "$used" -eq 1 ]; then
+    note "$tool is not installed (no seat of this configuration names it in its definition)"
   else
     note "$tool is not installed"
   fi
