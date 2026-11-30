@@ -356,7 +356,7 @@ for tool in $_COUNCIL_KNOWN_CLIS; do
     note "$tool is not installed"
   fi
 done
-for t in git awk sed mktemp cmp; do
+for t in git awk sed mktemp cmp od sort; do
   command -v "$t" >/dev/null 2>&1 && ok "$t" || bad "$t is missing"
 done
 

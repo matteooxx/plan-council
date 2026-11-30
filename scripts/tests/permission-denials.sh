@@ -298,13 +298,85 @@ fi
 exit 0
 STUB
 chmod +x "$T_TMP/bin/claude"
+# The stand-in od, in the same directory. council_permute in lib.sh draws
+# which planner gets which letter from keys it reads with od -An -N8 -tx1
+# /dev/urandom, and with real keys no row could say which planner should
+# hold which letter. Asked exactly that, this stand-in answers with keys
+# that rise from one call to the next, so every draw keeps the config's
+# order and the rows that read a letter stay valid. STUB_OD=desc makes the
+# keys fall, so a draw reverses the order; empty prints nothing and exits 1,
+# as a failed read would; short prints seven bytes; nonhex prints a byte
+# that is not hexadecimal. Its count of calls is kept in STUB_OD_COUNT. Any
+# other use of od is handed to the real od, found before PATH changes.
+T_PATH0=$PATH
+T_REAL_OD=$(command -v od) || {
+  echo "no od on PATH: council_permute needs it" >&2
+  exit 1
+}
+cat > "$T_TMP/bin/od" <<STUB
+#!/bin/sh
+# Stand-in od for scripts/tests/permission-denials.sh. See that file.
+real_od='$T_REAL_OD'
+STUB
+cat >> "$T_TMP/bin/od" <<'STUB'
+[ "$*" = "-An -N8 -tx1 /dev/urandom" ] || exec "$real_od" "$@"
+n=$(cat "$STUB_OD_COUNT" 2> /dev/null) || n=0
+n=$((n + 1))
+printf '%s\n' "$n" > "$STUB_OD_COUNT"
+case "${STUB_OD:-}" in
+  empty) exit 1 ;;
+  short) printf ' 00 00 00 00 00 %02x %02x\n' "$((n / 256))" "$((n % 256))"; exit 0 ;;
+  nonhex) printf ' 00 00 00 00 00 00 %02x zz\n' "$((n % 256))"; exit 0 ;;
+  desc) k=$((65535 - n)) ;;
+  *) k=$n ;;
+esac
+printf ' 00 00 00 00 00 00 %02x %02x\n' "$((k / 256))" "$((k % 256))"
+STUB
+chmod +x "$T_TMP/bin/od"
+# The stand-in sort, in the same directory. council_permute sorts its keyed
+# words with sort and no argument, and a sort that is broken or not the
+# POSIX one can hand back the right number of wrong words. Asked exactly
+# that with STUB_SORT set, this stand-in runs the real sort and spoils what
+# it prints: cr ends every line with a carriage return in place of the line
+# feed, keyed takes out the space between a key and its word so that the key
+# stays on the word, dup prints the first line again in place of the second,
+# and drop leaves out the last line. Any other use of sort, and every use
+# with STUB_SORT empty, is handed to the real sort, found before PATH
+# changes. A carriage return before a line feed is not one of the modes: the
+# GNU awk of Git for Windows, measured on 2026-11-30, drops it before
+# council_permute sees the word, so on that awk the draw comes out clean and
+# such a row would say nothing; one that ends the line on its own reaches
+# the words there too.
+T_REAL_SORT=$(command -v sort) || {
+  echo "no sort on PATH: council_permute needs it" >&2
+  exit 1
+}
+cat > "$T_TMP/bin/sort" <<STUB
+#!/bin/sh
+# Stand-in sort for scripts/tests/permission-denials.sh. See that file.
+real_sort='$T_REAL_SORT'
+STUB
+cat >> "$T_TMP/bin/sort" <<'STUB'
+[ "$#" -eq 0 ] && [ -n "${STUB_SORT:-}" ] || exec "$real_sort" "$@"
+case "$STUB_SORT" in
+  cr) "$real_sort" | awk '{ printf "%s\r", $0 }' ;;
+  keyed) "$real_sort" | awk '{ sub(/ /, ""); print }' ;;
+  dup) "$real_sort" | awk 'NR == 1 { f = $0 } NR == 2 { print f; next } { print }' ;;
+  drop) "$real_sort" | awk 'NR > 1 { print p } { p = $0 }' ;;
+  *) exec "$real_sort" ;;
+esac
+STUB
+chmod +x "$T_TMP/bin/sort"
 PATH="$T_TMP/bin:$PATH"
 STUB_LOG="$T_TMP/stub.log"
 STUB_RULES="$T_TMP/stub-rules.log"
 STUB_MODE=""
 STUB_SHELL=""
 STUB_SHELL_HOW=""
-export PATH STUB_LOG STUB_RULES STUB_MODE STUB_SHELL STUB_SHELL_HOW
+STUB_OD=""
+STUB_OD_COUNT="$T_TMP/od-count"
+STUB_SORT=""
+export PATH STUB_LOG STUB_RULES STUB_MODE STUB_SHELL STUB_SHELL_HOW STUB_OD STUB_OD_COUNT STUB_SORT
 
 # t_rule_count PHASE RULE -- how many Read(...) arguments the stand-in
 # received in PHASE that equal RULE, read from STUB_RULES.
@@ -326,6 +398,85 @@ t_calls() {
 t_json_calls() {
   awk '/^--- call$/ { p = "" } { if (p == "arg:--output-format" && $0 == "arg:json") n++; p = $0 } END { print n + 0 }' "$STUB_LOG" 2>/dev/null || echo 0
 }
+
+# ---------------------------------------------------------------------------
+echo "The draw"
+
+# t_draw LABEL OUTPUT STATUS MODE WORD... -- council_permute WORD..., with the
+# stand-in od in STUB_OD mode MODE, prints OUTPUT and returns STATUS. MODE is
+# set inside the command substitution only.
+t_draw() {
+  _t_l=$1
+  _t_e=$2
+  _t_s=$3
+  _t_m=$4
+  shift 4
+  T_RC=0
+  _t_got=$(STUB_OD=$_t_m; council_permute "$@") || T_RC=$?
+  t_same "council_permute, $_t_l: prints" "$_t_e" "$_t_got"
+  t_same "council_permute, $_t_l: returns" "$_t_s" "$T_RC"
+}
+t_draw "rising keys" "claude claude_alt codex" 0 "" claude claude_alt codex
+t_draw "falling keys" "codex claude_alt claude" 0 desc claude claude_alt codex
+t_draw "no key read" "" 1 empty claude claude_alt codex
+t_draw "a key of seven bytes" "" 1 short claude claude_alt codex
+t_draw "a key that is not hexadecimal" "" 1 nonhex claude claude_alt codex
+_t_got=$(printf 'AB' | od -An -tx1 | tr -d ' \r\n')
+t_same "the stand-in od, asked anything else, answers as the real od" 4142 "$_t_got"
+
+# t_draw_sort LABEL OUTPUT STATUS MODE WORD... -- council_permute WORD...,
+# with rising keys from the stand-in od and the stand-in sort in STUB_SORT
+# mode MODE, prints OUTPUT and returns STATUS. MODE is set inside the
+# command substitution only. Both sides are compared as od -c prints them,
+# so that a carriage return shows in the row.
+t_draw_sort() {
+  _t_l=$1
+  _t_e=$2
+  _t_s=$3
+  _t_m=$4
+  shift 4
+  T_RC=0
+  _t_got=$(STUB_OD=""; STUB_SORT=$_t_m; council_permute "$@") || T_RC=$?
+  _t_got=$(printf '%s' "$_t_got" | od -An -c | tr -s ' \n' '  ' | sed 's/^ //; s/ $//')
+  _t_e=$(printf '%s' "$_t_e" | od -An -c | tr -s ' \n' '  ' | sed 's/^ //; s/ $//')
+  t_same "council_permute, $_t_l: prints" "$_t_e" "$_t_got"
+  t_same "council_permute, $_t_l: returns" "$_t_s" "$T_RC"
+}
+t_draw_sort "the real sort, through the stand-in" "claude claude_alt codex" 0 "" claude claude_alt codex
+t_draw_sort "a sort that ends every line with a carriage return, not a line feed" "" 1 cr claude claude_alt codex
+t_draw_sort "a sort that leaves the key on its word" "" 1 keyed claude claude_alt codex
+t_draw_sort "a sort that prints one word twice and drops the other" "" 1 dup claude claude_alt
+t_draw_sort "a sort that drops a word" "" 1 drop claude claude_alt codex
+_t_got=$(printf 'b\na\nb\n' | STUB_SORT=dup sort -u | tr '\n' ' ')
+t_same "the stand-in sort, asked with an argument, answers as the real sort" "a b " "$_t_got"
+
+# The real draw varies. With no seed, no row can force an order out of the
+# real od; this one only shows that the draw does not always give the same
+# order. It is not deterministic: 24 draws of two planners, each one of the
+# two orders with probability 1/2, all come out the same with probability
+# 2 x 2^-24 = 2^-23, about one in eight million. A draw that never varies
+# fails it on every run, so a red that a rerun does not repeat was that
+# chance, and a red that it repeats is the code.
+_t_seen=" "
+_t_distinct=0
+_t_other=0
+_t_k=0
+while [ "$_t_k" -lt 24 ]; do
+  _t_k=$((_t_k + 1))
+  _t_o=$(PATH=$T_PATH0; council_permute claude claude_alt) || _t_o="status $?"
+  case "$_t_o" in
+    "claude claude_alt") _t_o=keep ;;
+    "claude_alt claude") _t_o=swap ;;
+    *) _t_other=$((_t_other + 1)) ;;
+  esac
+  case "$_t_seen" in
+    *" $_t_o "*) ;;
+    *) _t_seen="$_t_seen$_t_o "; _t_distinct=$((_t_distinct + 1)) ;;
+  esac
+done
+t_same "council_permute on the real od, 24 draws of two planners: draws that gave neither order" 0 "$_t_other"
+if [ "$_t_distinct" -gt 1 ]; then _t_got=more-than-one; else _t_got="$_t_distinct:$_t_seen"; fi
+t_same "council_permute on the real od, 24 draws of two planners: distinct orders seen" more-than-one "$_t_got"
 
 # The context root holds a space, so that argument boundaries are tested.
 ROOT="$T_TMP/ro ot"
@@ -789,6 +940,54 @@ echo PASS >> "$out"
 STUB
 chmod +x "$T_TMP/codexbin/codex"
 
+# A second stand-in claude, for the rows on the draw only, in a directory of
+# its own put before the first. It hands every call to the first stand-in
+# with the same arguments and the same stdin, and changes only a seat's real
+# work, the first one's plain answer: that answer then opens with a line
+# naming the --model it was called with, and a line "model:M own:X" goes to
+# STUB_NAMES, X being the letter of the prompt's "Your own plan is Plan X."
+# line, or nothing. The probes' answers pass through as the first gave them.
+# STUB_CLOSE, empty by default, changes the closing word of an attack only,
+# an answer to a prompt that holds that line: "own" closes it with X, any
+# other value closes it with that value, in place of the first one's PASS.
+mkdir -p "$T_TMP/namebin"
+cat > "$T_TMP/namebin/claude" <<STUB
+#!/bin/sh
+# Second stand-in claude for scripts/tests/permission-denials.sh. See that file.
+first='$T_TMP/bin/claude'
+STUB
+cat >> "$T_TMP/namebin/claude" <<'STUB'
+model=""
+prev=""
+for a in "$@"; do
+  [ "$prev" = --model ] && model=$a
+  prev=$a
+done
+f="$STUB_NAMES.in.$$"
+cat > "$f"
+own=$(sed -n 's/^\*\*Your own plan is Plan \([A-H]\)\.\*\*$/\1/p' "$f" | head -n 1)
+out=$("$first" "$@" < "$f")
+rc=$?
+rm -f "$f"
+case "$out" in
+  "Plain answer line 0,"*)
+    printf 'model:%s own:%s\n' "$model" "$own" >> "$STUB_NAMES"
+    if [ -n "${STUB_CLOSE:-}" ] && [ -n "$own" ]; then
+      case "$STUB_CLOSE" in
+        own) w=$own ;;
+        *) w=$STUB_CLOSE ;;
+      esac
+      out=$(printf '%s\n' "$out" | sed '$d')
+      out="$out
+$w"
+    fi
+    printf 'Plan written by model %s.\n%s\n' "$model" "$out" ;;
+  *) printf '%s\n' "$out" ;;
+esac
+exit "$rc"
+STUB
+chmod +x "$T_TMP/namebin/claude"
+
 T_SHELLS="sh"
 [ -x /usr/bin/dash ] && T_SHELLS="$T_SHELLS /usr/bin/dash"
 for T_SH in $T_SHELLS; do
@@ -804,6 +1003,10 @@ for T_SH in $T_SHELLS; do
   RUN=$(tail -n 1 "$T_TMP/plan.out")
   t_has "$T_N council-plan.sh: council.txt" "$RUN/council.txt" "seatcheck.plan=passed"
   t_has "$T_N council-plan.sh: council.txt" "$RUN/council.txt" "seatcheck.plan.seats=planner_claude planner_claude_alt"
+  # Rising keys from the stand-in od: the draw keeps the config's order.
+  t_same "$T_N council-plan.sh, rising keys: council.txt planner.A" claude "$(sed -n 's/^planner\.A=//p' "$RUN/council.txt")"
+  t_same "$T_N council-plan.sh: council.txt labels" random "$(sed -n 's/^labels=//p' "$RUN/council.txt")"
+  t_has "$T_N council-plan.sh: council.txt" "$RUN/council.txt" "labels.from=which planner got which letter was drawn at random for this run"
   t_has "$T_N council-plan.sh: council.txt" "$RUN/council.txt" "seatcheck.plan.target=inside"
   t_has "$T_N council-plan.sh: council.txt" "$RUN/council.txt" "seatcheck.plan.shell=notdetected"
   t_same "$T_N council-plan.sh: calls the stand-in recorded (two probes, two planners)" 4 "$(t_calls)"
@@ -842,8 +1045,9 @@ for T_SH in $T_SHELLS; do
   t_same "$T_N council-review.sh: calls carrying --output-format json (three probes)" 3 "$(t_json_calls)"
   t_same "$T_N council-review.sh: calls the stand-in recorded (three probes, two attacks, one arbiter)" 6 "$(t_calls)"
   # COUNCIL_DENY2 at review names all of ROOT/.council, so that an earlier
-  # run's council.txt, whose letter-to-planner mapping a project running the
-  # same planners in the same order shares, stays out of reach. Read from the
+  # run's council.txt, whose mapping attributes that run's plans and, between
+  # runs planned by a version that did not draw the letters yet, was this
+  # run's too, stays out of reach. Read from the
   # arguments the runner passed, not from a seat's attempt to read: a seat
   # with --restricted is refused a run directory outside the root whatever
   # the rule says, and such a test would pass for the wrong reason.
@@ -1024,13 +1228,16 @@ for T_SH in $T_SHELLS; do
 
     # The review: its attacks re-run the planners council.txt records, so it
     # checks them itself. A copy of the run reviewed above, its second
-    # planner recorded as codex. Nothing may be called or written.
+    # planner recorded as codex. Nothing may be called or written. Both
+    # letters are set here, A to claude and B to codex, so that these rows
+    # and the ones below that name the seats in order do not depend on which
+    # planner the draw gave which letter in the run copied.
     T_CX="$ROOT/.council/codexrun-$T_N"
     rm -rf "$T_CX"
     mkdir -p "$T_CX"
     for _t_f in brief.md plan-A.md plan-B.md; do cp "$RUN/$_t_f" "$T_CX/$_t_f"; done
-    grep -v '^planner\.B=' "$RUN/council.txt" | grep -v '^model\.B=' > "$T_CX/council.txt"
-    printf 'planner.B=codex\n' >> "$T_CX/council.txt"
+    grep -v '^planner\.[AB]=' "$RUN/council.txt" | grep -v '^model\.[AB]=' > "$T_CX/council.txt"
+    printf 'planner.A=claude\nplanner.B=codex\n' >> "$T_CX/council.txt"
     cp "$T_CX/council.txt" "$T_TMP/council-cx-$T_N.txt"
     : > "$STUB_LOG"
     T_RC=0
@@ -1074,6 +1281,114 @@ for T_SH in $T_SHELLS; do
     if [ -e "$T_TMP/codex-called" ]; then _t_got=called; else _t_got=not-called; fi
     t_same "$T_N council-review.sh, claude not installed: the stand-in codex" not-called "$_t_got"
   fi
+
+  # The draw cannot misattribute a plan. The keys fall, so the draw reverses
+  # the config's order and claude_alt, the second planner, must hold Plan A.
+  # Each claude planner gets a model of its own, and the second stand-in
+  # names in each answer the model that wrote it and records which model was
+  # told which plan is its own. Every prompt is a copy of one file, so the
+  # prompts cannot show a misattribution, and the review reads planner.<L>
+  # back from the record, so it agrees with whatever the record says. What
+  # shows one is the model named inside a plan, against the model.<L> the
+  # record gives its letter and against the model told that plan is its own:
+  # with either of the two letter loops of council-plan.sh alone drawing,
+  # those rows go red.
+  T_DR="$ROOT/.council/drawn-$T_N"
+  T_NAMES="$T_TMP/names-$T_N.log"
+  : > "$STUB_LOG"
+  : > "$T_NAMES"
+  T_RC=0
+  PATH="$T_TMP/namebin:$PATH" STUB_OD=desc STUB_NAMES="$T_NAMES" \
+    COUNCIL_PLANNERS="claude claude_alt" COUNCIL_MODEL_CLAUDE=stub-model-one COUNCIL_MODEL_CLAUDE_ALT=stub-model-two \
+    TMPDIR="$T_TMP/tmp" \
+    "$T_SH" "$T_PLUGIN/scripts/council-plan.sh" "$T_TMP/brief.md" --root "$ROOT" --out "$T_DR" \
+    > /dev/null 2> "$T_TMP/plan-drawn.err" || T_RC=$?
+  t_same "$T_N council-plan.sh, falling keys: exits" 0 "$T_RC"
+  t_same "$T_N council-plan.sh, falling keys: council.txt planner.A" claude_alt "$(sed -n 's/^planner\.A=//p' "$T_DR/council.txt")"
+  t_same "$T_N council-plan.sh, falling keys: council.txt planner.B" claude "$(sed -n 's/^planner\.B=//p' "$T_DR/council.txt")"
+  T_MA=$(sed -n 's/^model\.A=//p' "$T_DR/council.txt")
+  T_MB=$(sed -n 's/^model\.B=//p' "$T_DR/council.txt")
+  T_PA=$(sed -n '1s/^Plan written by model \(.*\)\.$/\1/p' "$T_DR/plan-A.md")
+  T_PB=$(sed -n '1s/^Plan written by model \(.*\)\.$/\1/p' "$T_DR/plan-B.md")
+  t_same "$T_N council-plan.sh, falling keys: the model that wrote plan-A.md" stub-model-two "$T_PA"
+  t_same "$T_N council-plan.sh, falling keys: the model that wrote plan-A.md against model.A" "$T_PA" "$T_MA"
+  t_same "$T_N council-plan.sh, falling keys: the model that wrote plan-B.md against model.B" "$T_PB" "$T_MB"
+  t_same "$T_N council-plan.sh, falling keys: council.txt seatcheck.plan.seats, in config order" "planner_claude planner_claude_alt" "$(sed -n 's/^seatcheck\.plan\.seats=//p' "$T_DR/council.txt")"
+  # Two copies of that run as planned, for the rows on the closing word.
+  for _t_c in letter nowhere; do
+    rm -rf "$ROOT/.council/closing-$_t_c-$T_N"
+    cp -R "$T_DR" "$ROOT/.council/closing-$_t_c-$T_N"
+  done
+  # The review of that run: the attacker told that Plan A is its own must be
+  # the model that wrote plan-A.md, and likewise for B.
+  : > "$STUB_LOG"
+  : > "$T_NAMES"
+  T_RC=0
+  PATH="$T_TMP/namebin:$PATH" STUB_NAMES="$T_NAMES" \
+    COUNCIL_PLANNERS="claude claude_alt" COUNCIL_MODEL_CLAUDE=stub-model-one COUNCIL_MODEL_CLAUDE_ALT=stub-model-two \
+    TMPDIR="$T_TMP/tmp" \
+    "$T_SH" "$T_PLUGIN/scripts/council-review.sh" "$T_DR" \
+    > /dev/null 2> "$T_TMP/review-drawn.err" || T_RC=$?
+  t_same "$T_N council-review.sh, falling keys: exits" 0 "$T_RC"
+  t_same "$T_N council-review.sh, falling keys: the model told Plan A is its own, against the one that wrote plan-A.md" "$T_PA" "$(sed -n 's/^model:\(.*\) own:A$/\1/p' "$T_NAMES")"
+  t_same "$T_N council-review.sh, falling keys: the model told Plan B is its own, against the one that wrote plan-B.md" "$T_PB" "$(sed -n 's/^model:\(.*\) own:B$/\1/p' "$T_NAMES")"
+
+  # The closing word of an attack, which council-review.sh only prints. Both
+  # attacks close with B: for the author of Plan B that is its own letter,
+  # reported as such and read as OWN; for the author of Plan A it is the
+  # other plan's. Then both close with H, which names no plan of a run of
+  # two, and each gets a warning. The first rows read the attacks, so that a
+  # stand-in that did not change the word fails here and not below.
+  t_closing() {
+    T_RC=0
+    PATH="$T_TMP/namebin:$PATH" STUB_NAMES="$T_TMP/names-closing.log" STUB_CLOSE=$2 \
+      COUNCIL_PLANNERS="claude claude_alt" COUNCIL_MODEL_CLAUDE=stub-model-one COUNCIL_MODEL_CLAUDE_ALT=stub-model-two \
+      TMPDIR="$T_TMP/tmp" \
+      "$T_SH" "$T_PLUGIN/scripts/council-review.sh" "$ROOT/.council/closing-$1-$T_N" \
+      > /dev/null 2> "$T_TMP/review-closing-$1.err" || T_RC=$?
+  }
+  T_CE="$T_TMP/review-closing-letter.err"
+  t_closing letter B
+  t_same "$T_N council-review.sh, attacks closing with B: exits" 0 "$T_RC"
+  for _t_l in A B; do
+    t_same "$T_N council-review.sh, attacks closing with B: last line of attack-$_t_l.md" B "$(tail -n 1 "$ROOT/.council/closing-letter-$T_N/attack-$_t_l.md")"
+  done
+  t_same "$T_N council-review.sh, attacks closing with B: stderr lines for Plan B, its own letter" 1 "$(grep -c -x -F 'plan-council: attack by the author of Plan B closes with: B, its own letter, read as OWN' "$T_CE")"
+  t_same "$T_N council-review.sh, attacks closing with B: stderr lines for Plan A, the other plan" 1 "$(grep -c -x -F 'plan-council: attack by the author of Plan A closes with: B' "$T_CE")"
+  t_same "$T_N council-review.sh, attacks closing with B: stderr lines that warn" 0 "$(grep -c 'WARNING' "$T_CE")"
+  T_CE="$T_TMP/review-closing-nowhere.err"
+  t_closing nowhere H
+  t_same "$T_N council-review.sh, attacks closing with H: exits" 0 "$T_RC"
+  for _t_l in A B; do
+    t_same "$T_N council-review.sh, attacks closing with H: last line of attack-$_t_l.md" H "$(tail -n 1 "$ROOT/.council/closing-nowhere-$T_N/attack-$_t_l.md")"
+    t_same "$T_N council-review.sh, attacks closing with H: stderr lines warning for attack-$_t_l.md" 1 "$(grep -c -x -F "plan-council: WARNING: attack-$_t_l.md closes with H, which names no plan of this run" "$T_CE")"
+  done
+  t_same "$T_N council-review.sh, attacks closing with H: stderr lines saying a closing word" 0 "$(grep -c 'closes with: ' "$T_CE")"
+
+  # A draw that fails stops the run before anything is created: no call, no
+  # ROOT/.council and, with --out, no run directory.
+  for T_OD in empty short; do
+    T_FR="$T_TMP/fresh-$T_OD-$T_N"
+    mkdir -p "$T_FR"
+    : > "$STUB_LOG"
+    T_RC=0
+    STUB_OD=$T_OD COUNCIL_PLANNERS="claude claude_alt" TMPDIR="$T_TMP/tmp" \
+      "$T_SH" "$T_PLUGIN/scripts/council-plan.sh" "$T_TMP/brief.md" --root "$T_FR" \
+      > /dev/null 2> "$T_TMP/plan-nodraw.err" || T_RC=$?
+    t_same "$T_N council-plan.sh, od $T_OD: exits" 1 "$T_RC"
+    t_has "$T_N council-plan.sh, od $T_OD: stderr" "$T_TMP/plan-nodraw.err" "plan-council: error: could not draw which planner gets which letter"
+    t_same "$T_N council-plan.sh, od $T_OD: calls the stand-in recorded" 0 "$(t_calls)"
+    if [ -e "$T_FR/.council" ]; then _t_got=present; else _t_got=absent; fi
+    t_same "$T_N council-plan.sh, od $T_OD: ROOT/.council" absent "$_t_got"
+  done
+  : > "$STUB_LOG"
+  T_RC=0
+  STUB_OD=empty COUNCIL_PLANNERS="claude claude_alt" TMPDIR="$T_TMP/tmp" \
+    "$T_SH" "$T_PLUGIN/scripts/council-plan.sh" "$T_TMP/brief.md" --root "$ROOT" --out "$ROOT/.council/nodraw-$T_N" \
+    > /dev/null 2> /dev/null || T_RC=$?
+  t_same "$T_N council-plan.sh --out, od empty: exits" 1 "$T_RC"
+  if [ -e "$ROOT/.council/nodraw-$T_N" ]; then _t_got=present; else _t_got=absent; fi
+  t_same "$T_N council-plan.sh --out, od empty: the run directory" absent "$_t_got"
 done
 
 echo "House rule"
