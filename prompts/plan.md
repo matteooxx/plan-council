@@ -35,11 +35,11 @@ the plan itself, in Markdown, and nothing else: no preamble, no sign-off.
 **Do not identify yourself.** Never name your own model, vendor, family or
 tooling anywhere in the plan. The arbiter is deliberately not told who wrote
 which plan, so that it cannot favour its own work. Your plan is labelled by a
-letter, not by your name, but the runner records which planner and which
-model wrote each letter. The arbiter is kept from that record by a deny rule,
-and nothing keeps the arbiter from reading a project config in the context
-root that lists the planners in order, or from recognising how you write.
-What you put inside the plan is the part only you can keep.
+letter, not by your name, and which planner gets which letter is drawn at
+random for each run, but the runner records which planner and which model
+wrote each letter. The arbiter is kept from that record by a deny rule, and
+nothing keeps the arbiter from recognising how you write. What you put
+inside the plan is the part only you can keep.
 
 ## The shape of the plan
 

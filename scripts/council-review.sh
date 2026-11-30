@@ -244,8 +244,12 @@ repository_blocks() {
 # flags found and read council.txt unaided.
 COUNCIL_DENY=$(council_deny_rule "$RUN")
 # And every earlier run too: an arbiter refused this run's directory then read
-# an earlier run's council.txt and reported its mapping, which in a project
-# that always runs the same planners in the same order is this run's mapping.
+# an earlier run's council.txt and reported its mapping. That mapping
+# attributes that run's plans; and while letters followed the planners'
+# order, it was this run's mapping in a project that always ran the same
+# planners in the same order. council-plan.sh now draws the letters for each
+# run, so that still holds only between runs planned by a version that did
+# not draw them yet.
 COUNCIL_DENY2=$(council_deny_all_runs "$ROOT")
 council_assert_not_root "$ROOT" "$COUNCIL_DENY" "$COUNCIL_DENY2"
 export COUNCIL_DENY COUNCIL_DENY2
@@ -291,9 +295,22 @@ if [ "$ARBITRATE_ONLY" -eq 0 ]; then
   for L in $LETTERS; do
     if council_answer_ok "$STAGE/answer-$L.md"; then
       cp "$STAGE/answer-$L.md" "$RUN/attack-$L.md"
+      # The closing word is printed here and nothing else reads it. An
+      # attacker that closes with its own letter is saying its own plan
+      # should win, which prompts/attack.md asks it to write as OWN, so it
+      # is reported as its own letter and read as OWN. A letter that names
+      # no plan of this run is warned about.
       word=$(council_last_word "$RUN/attack-$L.md")
       case "$word" in
-        OWN|THIRD|[A-H]) council_say "attack by the author of Plan $L closes with: $word" ;;
+        "$L")
+          council_say "attack by the author of Plan $L closes with: $L, its own letter, read as OWN"
+          word=OWN ;;
+        OWN|THIRD) council_say "attack by the author of Plan $L closes with: $word" ;;
+        [A-H])
+          case " $LETTERS " in
+            *" $word "*) council_say "attack by the author of Plan $L closes with: $word" ;;
+            *) council_say "WARNING: attack-$L.md closes with $word, which names no plan of this run" ;;
+          esac ;;
         *) council_say "WARNING: attack-$L.md does not close with OWN, THIRD or a plan letter (last line: '$word')" ;;
       esac
     fi

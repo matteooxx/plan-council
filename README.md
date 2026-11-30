@@ -118,8 +118,8 @@ version rule cannot resolve on its own.
 ### Requirements
 
 - Claude Code (verified against 2.1.325).
-- A POSIX shell with `awk`, `sed`, `cmp`, `mktemp`, `cut`, `tr` and `git`. No
-  Python, Node or `jq` is needed.
+- A POSIX shell with `awk`, `sed`, `cmp`, `mktemp`, `cut`, `tr`, `od`, `sort`
+  and `git`. No Python, Node or `jq` is needed.
 - Optional: the [Codex CLI](https://github.com/openai/codex), logged in, only
   if you seat it as a planner. The default planners are two Claude models and
   do not need it; see
@@ -231,8 +231,8 @@ published only when both have finished:
 <your-project>/.council/20260310-141502/
   brief.md      copy of the brief
   prompt.md     the one prompt every planner received
-  plan-A.md     claude's plan
-  plan-B.md     claude_alt's plan
+  plan-A.md     one planner's plan; which planner is drawn for each run
+  plan-B.md     the other planner's plan
   council.txt   root, brief, config, which planner is which letter, and the
                 model each was run on as far as the plugin can know it
   logs/
@@ -692,11 +692,12 @@ add for another CLI still fails only when it runs if that CLI is missing.
 
 **What it costs**, as a fresh install would notice it:
 
-- **Plan B comes from a second Claude model.** By default that is Opus 5.5
+- **The second planner is a second Claude model.** By default that is Opus 5.5
   and Sonnet 5.5 as planners and Opus 5.5 as the arbiter, so all three seats
-  are from one vendor, and the arbiter shares a model with planner A. That is
-  what the cross-attack loses: two models from one vendor can share a blind
-  spot, and nothing in the plugin measures how often.
+  are from one vendor, and the arbiter shares a model with the planner
+  `claude` (which plan that is, A or B, is drawn for each run). That is what
+  the cross-attack loses: two models from one vendor can share a blind spot,
+  and nothing in the plugin measures how often.
 - **Both planners bill to the Claude account.**
 - **The seat check makes two calls per planner phase where it made one**: it
   probes every Claude seat, and it does not call a Codex seat.
@@ -1157,9 +1158,11 @@ agreeing. One run is not a track record.
   and what does not, is listed in the comment on `$COUNCIL_DENY` in
   `config/council.conf`. Not protected, first: **an earlier run placed
   outside `<root>/.council`**. No rule denies it and a read inside the root
-  is allowed, so a Claude seat can read its `council.txt`, and in a project
-  that runs the same planners in the same order that is this run's mapping:
-  keep runs in `<root>/.council`, or one run per `--out` parent. Then: the
+  is allowed, so a Claude seat can read its `council.txt`, which attributes
+  that run's plans. Letters are drawn for each run, so it does not give this
+  run's mapping, except when both runs were planned by a version that did not
+  draw them yet, with the same planners in the same order: keep runs in
+  `<root>/.council`, or one run per `--out` parent. Then: the
   run directory's name in the review prompts (see
   [What the prompts say about your repository](#what-the-prompts-say-about-your-repository));
   a Codex seat; a Claude seat that holds a shell all the same; and a run

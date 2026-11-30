@@ -435,7 +435,7 @@ for T_SH in $T_SHELLS; do
   done
   IFS=$_t_ifs
   if PATH=$T_NOGIT_PATH command -v git > /dev/null 2>&1; then _t_ok=no; else _t_ok=yes; fi
-  for _t_c in awk sed cmp mktemp cut tr grep date; do
+  for _t_c in awk sed cmp mktemp cut tr grep date od sort; do
     PATH=$T_NOGIT_PATH command -v "$_t_c" > /dev/null 2>&1 || _t_ok=no
   done
   if [ "$_t_ok" = yes ]; then

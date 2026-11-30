@@ -61,8 +61,12 @@ council_deny_rule() {
 
 # Denying only the current run is not enough for the review phases. An arbiter
 # refused the current directory then read an EARLIER run's council.txt and
-# reported its letter-to-planner mapping -- in a project that always runs the
-# same planners in the same order, that mapping is this run's too. So the
+# reported its letter-to-planner mapping. That mapping attributes that run's
+# plans; and while letters followed the planners' order, it was this run's
+# too in a project that always ran the same planners in the same order.
+# council-plan.sh now draws the letters for each run (council_permute), so
+# that still holds only between runs planned by a version that did not draw
+# them yet. So the
 # review and assignment phases deny the whole council tree as well. The
 # planning phase does not: reading prior runs as working material is a
 # documented feature, and the current run holds nothing yet.
@@ -1810,6 +1814,59 @@ unset _council_seat_json
 # The Nth letter, 1-based.
 council_letter() {
   printf 'ABCDEFGH' | cut -c"$1"
+}
+
+# council_permute WORD... -> the words on one line, separated by single
+# spaces, in an order drawn at random; status 1, printing nothing, when the
+# draw fails. Each word gets its own key of 8 bytes from /dev/urandom, read
+# with od as canary_token in council-detect.sh reads its tokens, and a key
+# that is empty, not lower-case hexadecimal or not exactly 16 characters long
+# fails the draw; the words are then sorted on their keys under LC_ALL=C.
+# The draw fails unless what comes back, split on single spaces, is the
+# words it was given, each of them exactly once: every word one of those
+# given, none repeated, and as many as were given. A sort that is broken or
+# not the POSIX one can hand back the right number of wrong words -- a
+# carriage return or a key left on a word, one word twice -- and the count
+# alone would pass them.
+# council-plan.sh draws with it, once per run, which planner gets which
+# letter. Nothing seeds it, so no order can be forced or replayed: a review
+# reads the letters back from council.txt. The words are planner names,
+# which council_check_planners limits to letters, numerals and _ and allows
+# only once each.
+council_permute() {
+  _cp_n=0
+  _cp_keyed=""
+  _cp_given=" "
+  for _cp_w in "$@"; do
+    _cp_k=$(od -An -N8 -tx1 /dev/urandom 2>/dev/null | tr -d ' \t\r\n')
+    case "$_cp_k" in
+      ''|*[!0-9a-f]*) return 1 ;;
+    esac
+    [ "${#_cp_k}" -eq 16 ] || return 1
+    _cp_keyed="$_cp_keyed$_cp_k $_cp_w
+"
+    _cp_given="$_cp_given$_cp_w "
+    _cp_n=$((_cp_n + 1))
+  done
+  _cp_out=$(printf '%s' "$_cp_keyed" | LC_ALL=C sort | awk '{ sub(/^[^ ]* /, ""); printf "%s%s", (NR > 1 ? " " : ""), $0 }') || return 1
+  _cp_seen=" "
+  _cp_m=0
+  _cp_rest="$_cp_out "
+  while [ -n "$_cp_rest" ]; do
+    _cp_r=${_cp_rest%% *}
+    _cp_rest=${_cp_rest#* }
+    case "$_cp_given" in
+      *" $_cp_r "*) ;;
+      *) return 1 ;;
+    esac
+    case "$_cp_seen" in
+      *" $_cp_r "*) return 1 ;;
+    esac
+    _cp_seen="$_cp_seen$_cp_r "
+    _cp_m=$((_cp_m + 1))
+  done
+  [ "$_cp_m" -eq "$_cp_n" ] || return 1
+  printf '%s\n' "$_cp_out"
 }
 
 # A fresh staging directory that is NOT inside the context root, so that a

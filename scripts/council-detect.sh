@@ -778,7 +778,7 @@ echo "  ask, do not     Which shell you will type these into is yours to say. Th
 echo "  assume          script sees only the shell it was started from."
 
 echo "Required tools"
-for t in git awk sed mktemp cmp cut tr; do
+for t in git awk sed mktemp cmp cut tr od sort; do
   command -v "$t" >/dev/null 2>&1 && printf '  ok              %s\n' "$t" || printf '  MISSING         %s\n' "$t"
 done
 

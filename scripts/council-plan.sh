@@ -49,6 +49,18 @@ ROOT=$(council_absdir "$ROOT") || council_die "context root not found: $ROOT"
 council_load_config "$ROOT" "$PLUGIN_ROOT"
 council_check_planners
 
+# Which planner gets which letter is drawn here, once, at random
+# (council_permute in lib.sh), so that neither the config's planner list nor
+# an earlier run's council.txt gives this run's mapping. It is drawn before
+# ROOT/.council and the run directory are made, so a draw that fails leaves
+# nothing behind. This one value feeds both loops below that pair a letter
+# with a planner, the one that builds the jobs and the one that writes the
+# record: if only one of them used it, a plan would be recorded against the
+# wrong planner, and nothing downstream would disagree. COUNCIL_PLANNERS and
+# FNS stay in config order.
+# shellcheck disable=SC2086
+PLAN_ORDER=$(council_permute $COUNCIL_PLANNERS) || council_die "could not draw which planner gets which letter: a key of 16 hexadecimal characters could not be read with od from /dev/urandom for every planner, or sort did not give the planners back. Letters are drawn at random on every run, and there is no fixed order to fall back on. Nothing has been run and nothing has been created."
+
 if [ -z "$OUT" ]; then
   council_ignore_dir "$ROOT/.council"
   OUT="$ROOT/.council/$(date +%Y%m%d-%H%M%S)"
@@ -110,13 +122,17 @@ JOBS=""
 FNS=""
 LETTERS=""
 i=0
-for name in $COUNCIL_PLANNERS; do
+for name in $PLAN_ORDER; do
   i=$((i + 1))
   letter=$(council_letter "$i")
   cp "$PROMPT" "$STAGE/prompt-$letter.md"
   JOBS="$JOBS $letter:planner_$name"
-  FNS="$FNS planner_$name"
   LETTERS="$LETTERS $letter"
+done
+# The seats in config order, not in letter order: the seat check probes and
+# records them in this order.
+for name in $COUNCIL_PLANNERS; do
+  FNS="$FNS planner_$name"
 done
 # Belt and braces: prove the prompts are byte-identical before spending,
 # repository block included.
@@ -334,6 +350,9 @@ cp "$BRIEF_ABS" "$OUT/brief.md"
   # check that each Claude planner still attacks on the model it planned with.
   printf 'mode=%s\n' "$COUNCIL_MODE_APPLIED"
   printf 'ladder=%s\n' "$COUNCIL_MODEL_LADDER"
+  # How the letters were given (PLAN_ORDER above).
+  printf 'labels=random\n'
+  printf 'labels.from=%s\n' "which planner got which letter was drawn at random for this run, once, before the run directory was made: one key of 8 bytes per planner, read with od from /dev/urandom and sorted under LC_ALL=C, with no seed; the planner.<letter>= lines below are the result, and the order of COUNCIL_PLANNERS says nothing about it"
   # The identity gate's outcome, under a mode only. Each modelcheck.<n> is an
   # ID that answered as itself just before the planners started; what served
   # the planning calls afterwards is not something this can know.
@@ -378,7 +397,7 @@ cp "$BRIEF_ABS" "$OUT/brief.md"
 # Codex exit 101, so that planner fails and this run stops on its own. Record
 # only.
 i=0
-for name in $COUNCIL_PLANNERS; do
+for name in $PLAN_ORDER; do
   i=$((i + 1))
   letter=$(council_letter "$i")
   printf 'planner.%s=%s\n' "$letter" "$name" >> "$OUT/council.txt"
