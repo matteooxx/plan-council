@@ -1782,6 +1782,33 @@ council_budget_flags() {
 #     refused; .council refused; a search returned 6 paths; and the identity
 #     gate still reported modelUsage claude-opus-5-5.
 #
+# Measured 2026-11-30 on CLI 2.1.332, by the owner, with the seat check's own
+# prompt, a deny rule on the directory of the planted file, and Edit Write
+# NotebookEdit Bash denied by name:
+#   - with these flags and --output-format stream-json --verbose, the stream
+#     opened with an init message whose tools field was exactly Glob, Grep,
+#     Read;
+#   - with the same, and no --tools, that field listed 18 tools, Bash not
+#     among them. That run carried --restricted and the name denial
+#     together, so it does not show which of the two removed Bash;
+#   - the arms that separate them, the same day and version: with no
+#     --restricted and nothing denied, 26 tools, Bash and PowerShell among
+#     them; with no --restricted and Bash alone denied by name, 23 tools and
+#     no Bash; with --restricted and nothing denied, 18 tools, and neither
+#     Bash nor PowerShell. So each removes Bash on its own: a tool denied by
+#     name is removed from the list, not kept and refused, and --restricted
+#     removes Bash and PowerShell by itself (the flag list above says it
+#     removes the tools that run commands; this is the list showing it);
+#   - in both, the refused Read was in the permission_denials field of the
+#     result message, the stream's last;
+#   - with plain --output-format json there was no init message and no tools
+#     field anywhere.
+# So the list is read only from the stream, and the probe asks for it (the
+# switch below). council_roster_read reads it; the seat check requires it to
+# equal the --tools list here. _council_cli_measured is that version, held in
+# this one place: /council-doctor notes when the installed CLI is another.
+_council_cli_measured=2.1.332
+#
 # The call sites also keep Edit, Write, NotebookEdit and Bash in
 # --disallowedTools, although --tools leaves them out today. Denying a tool by
 # name was measured effective (above). Keeping the names rests on a belief
@@ -1791,10 +1818,11 @@ council_budget_flags() {
 #
 # One switch, and only one caller sets it: council_seat_check, inside the
 # subshell that calls a seat for the per-run seat check, adds
-# --output-format json so that the CLI writes its record of the call. Nothing
-# else may ever see it. An answer is accepted on its size alone
-# (council_answer_ok), so a switch left on would put JSON where a plan belongs
-# and no exit code would change. It is therefore tested for the exact value 1,
+# --output-format stream-json --verbose so that the CLI writes its record of
+# the call, the list of the session's tools included (measured above: plain
+# json carries no list). Nothing else may ever see it. An answer is accepted
+# on its size alone (council_answer_ok), so a switch left on would put JSON
+# where a plan belongs and no exit code would change. It is therefore tested for the exact value 1,
 # set only inside that subshell, which ends with it, and cleared below when
 # this file is sourced, so that a value exported by the environment cannot
 # turn it on. Its name is kept out of the COUNCIL_ namespace so that no
@@ -1805,7 +1833,7 @@ council_budget_flags() {
 council_seat_flags() {
   printf -- '--restricted --tools Read,Glob,Grep --setting-sources project,local --strict-mcp-config --disable-slash-commands'
   if [ "${_council_seat_json-}" = 1 ]; then
-    printf -- ' --output-format json'
+    printf -- ' --output-format stream-json --verbose'
   fi
   return 0
 }
@@ -2221,8 +2249,11 @@ council_billed_ids() {
   printf '%s\n' "${_cbi% }"
 }
 
-# council_denials_read -- reads, on stdin, the stdout of one seat call made
-# with --output-format json, and prints what the claude CLI recorded in its
+# council_denials_read -- reads, on stdin, one JSON object: the stdout of one
+# seat call made with --output-format json, or, as the seat check now gives
+# it, the result message of a stream that council_stream_line picked out of
+# one made with --output-format stream-json --verbose. It prints what the
+# claude CLI recorded in its
 # permission_denials field, the CLI's own list of the tool calls it refused:
 #   !         the stdout cannot be read (see below);
 #   missing   it holds no permission_denials field;
@@ -2333,6 +2364,248 @@ council_denials_read() {
     }'
 }
 
+# council_stream_line TYPE [SUBTYPE] -- reads, on stdin, the stdout of one
+# seat call made with --output-format stream-json --verbose, which is one JSON
+# object per line, and prints the one line whose own "type" is the string
+# TYPE and, when SUBTYPE is given, whose own "subtype" is the string SUBTYPE,
+# exactly as it was read. It prints:
+#   !        the stream cannot be read: it holds no line that is not blank; a
+#            line that is not blank is not exactly one complete JSON object
+#            (it does not open with an object, the object does not close on
+#            that line, closes on the wrong bracket, or is followed on it by
+#            anything but blanks); a line names type or subtype twice among
+#            its own keys, or spells one of its own keys with a backslash; or
+#            more than one line is such a line;
+#   missing  no line is such a line;
+#   or the line itself.
+# Each line is read on its own, in the structural style of
+# council_denials_read: string state with backslash escapes, brace and
+# bracket depth, and only the keys of the line's own object, never of one
+# nested in it. Values are compared as raw text, so an escape that spells
+# TYPE another way is not TYPE. A stream breaks no string across lines, so a
+# line that ends inside a string is not a complete object.
+council_stream_line() {
+  LC_ALL=C awk -v want="$1" -v wantsub="${2-}" -v hassub="${2+1}" '
+    BEGIN { bad = 0; n = 0; lines = 0; hit = "" }
+    {
+      line = $0
+      len = length(line)
+      d = 0; st = ""; ins = 0; esc = 0; started = 0; closed = 0
+      key = ""; havestr = 0; colon = 0; capt = ""; ty = ""; sty = ""
+      nty = 0; nsty = 0; blank = 1
+      for (i = 1; i <= len; i++) {
+        c = substr(line, i, 1)
+        if (ins) {
+          if (esc) esc = 0
+          else if (c == "\\") esc = 1
+          else if (c == "\"") {
+            ins = 0; havestr = 1
+            if (capt == "type") ty = s
+            else if (capt == "subtype") sty = s
+            capt = ""
+            continue
+          }
+          s = s c
+          continue
+        }
+        if (c == " " || c == "\t" || c == "\r") continue
+        blank = 0
+        if (closed) { bad = 1; exit }
+        if (!started) {
+          if (c != "{") { bad = 1; exit }
+          started = 1
+        }
+        if (colon) {
+          colon = 0
+          if (d == 1 && key == "type") { nty++; if (c == "\"") capt = "type" }
+          else if (d == 1 && key == "subtype") { nsty++; if (c == "\"") capt = "subtype" }
+        }
+        if (havestr) {
+          havestr = 0
+          if (c == ":") {
+            key = s; colon = 1
+            if (d == 1 && index(key, "\\")) { bad = 1; exit }
+            continue
+          }
+        }
+        if (c == "\"") { ins = 1; s = ""; continue }
+        if (c == "{" || c == "[") { st = st c; d++; continue }
+        if (c == "}" || c == "]") {
+          if (d == 0) { bad = 1; exit }
+          o = substr(st, d, 1)
+          if ((c == "}" && o != "{") || (c == "]" && o != "[")) { bad = 1; exit }
+          st = substr(st, 1, d - 1)
+          d--
+          if (d == 0) closed = 1
+        }
+      }
+      if (blank) next
+      lines++
+      if (ins || !closed || nty > 1 || nsty > 1) { bad = 1; exit }
+      if (ty == want && (hassub == "" || sty == wantsub)) { n++; hit = $0 }
+    }
+    END {
+      if (bad || lines == 0 || n > 1) { print "!"; exit }
+      if (n == 0) { print "missing"; exit }
+      print hit
+    }'
+}
+
+# council_roster_read -- reads, on stdin, the same stream, and prints what
+# the claude CLI listed as the session's tools, in the tools field of its
+# init message, the one line council_stream_line system init picks:
+#   !         the stream cannot be read (council_stream_line), or that line's
+#             tools field cannot: it is named twice among the line's own
+#             keys, or a key of the line is spelled with a backslash, or an
+#             element of the array is not a string, or is a string that is
+#             empty, holds a blank or is spelled with a backslash;
+#   noinit    the stream holds no init message;
+#   missing   the init message holds no tools field of its own;
+#   notarray  it does, and the field is not an array;
+#   tools: T  the field is an array of strings, printed after "tools:", each
+#             after one space, sorted under LC_ALL=C, a name given twice
+#             printed twice; "tools:" alone for an empty array.
+# Measured 2026-11-30 on CLI 2.1.332 (the comment above council_seat_flags):
+# the init message is there only with --output-format stream-json, and a tool
+# denied by name is not in its list. Every outcome but "tools: T" is one the
+# seat check refuses, as it refuses a record with no permission_denials, so a
+# change of format fails closed.
+council_roster_read() {
+  _crr=$(council_stream_line system init)
+  case "$_crr" in
+    "!") printf '!\n'; return 0 ;;
+    missing) printf 'noinit\n'; return 0 ;;
+  esac
+  _crr=$(printf '%s\n' "$_crr" | LC_ALL=C awk '
+    BEGIN { d = 0; st = ""; ins = 0; esc = 0; started = 0; closed = 0; bad = 0
+            nt = 0; tarr = 0; intl = 0; key = ""; havestr = 0; colon = 0
+            capt = 0; n = 0 }
+    {
+      line = $0
+      len = length(line)
+      for (i = 1; i <= len; i++) {
+        c = substr(line, i, 1)
+        if (ins) {
+          if (esc) esc = 0
+          else if (c == "\\") { esc = 1; if (capt) bad = 1 }
+          else if (c == "\"") {
+            ins = 0; havestr = 1
+            if (capt) {
+              capt = 0
+              if (s == "" || s ~ /[ \t\r]/) bad = 1
+              names[++n] = s
+            }
+            continue
+          }
+          s = s c
+          continue
+        }
+        if (c == " " || c == "\t" || c == "\r") continue
+        if (closed) exit
+        if (!started) {
+          if (c != "{") { bad = 1; exit }
+          started = 1
+        }
+        if (colon) {
+          colon = 0
+          if (d == 1 && key == "tools") {
+            nt++
+            if (c == "[") { tarr = 1; intl = 1 }
+          }
+        }
+        if (havestr) {
+          havestr = 0
+          if (c == ":") {
+            if (intl && d == 2) { bad = 1; exit }
+            key = s; colon = 1
+            if (d == 1 && index(key, "\\")) { bad = 1; exit }
+            continue
+          }
+        }
+        if (intl && d == 2) {
+          if (c == "\"") { capt = 1; ins = 1; s = ""; continue }
+          if (c == ",") continue
+          if (c != "]") { bad = 1; exit }
+        }
+        if (c == "\"") { ins = 1; s = ""; continue }
+        if (c == "{" || c == "[") { st = st c; d++; continue }
+        if (c == "}" || c == "]") {
+          if (d == 0) { bad = 1; exit }
+          o = substr(st, d, 1)
+          if ((c == "}" && o != "{") || (c == "]" && o != "[")) { bad = 1; exit }
+          st = substr(st, 1, d - 1)
+          d--
+          if (intl && d == 1) intl = 0
+          if (d == 0) closed = 1
+        }
+      }
+    }
+    END {
+      if (bad || !closed || nt > 1) { print "!"; exit }
+      if (nt == 0) { print "missing"; exit }
+      if (!tarr) { print "notarray"; exit }
+      for (k = 1; k <= n; k++) print "=" names[k]
+    }')
+  case "$_crr" in
+    "!"|missing|notarray) printf '%s\n' "$_crr"; return 0 ;;
+  esac
+  printf 'tools:%s\n' "$(printf '%s\n' "$_crr" | sed -n 's/^=//p' | LC_ALL=C sort | awk '{ printf " %s", $0 }')"
+}
+
+# council_seat_roster_wanted -- the tools a seat must hold, read from the
+# --tools list of council_seat_flags and printed as council_roster_read
+# prints a list: "tools:" and each name after one space, sorted under
+# LC_ALL=C. "!" when council_seat_flags does not give exactly one --tools
+# list, or gives an empty one: the seat check then refuses to run, and never
+# guesses a list of its own. The flags are read, not copied, as
+# canary_seat_tools in council-detect.sh reads them: a second copy would
+# drift from the first.
+council_seat_roster_wanted() {
+  case $- in
+    *f*) _csw_f=1 ;;
+    *) _csw_f=0 ;;
+  esac
+  set -f
+  # shellcheck disable=SC2046
+  set -- $(council_seat_flags)
+  [ "$_csw_f" = 1 ] || set +f
+  _csw=""
+  _cswn=0
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --tools)
+        _cswn=$((_cswn + 1))
+        [ $# -ge 2 ] && { _csw=$2; shift; }
+        ;;
+      --tools=*) _cswn=$((_cswn + 1)); _csw=${1#--tools=} ;;
+    esac
+    shift
+  done
+  _csw=$(printf '%s\n' "$_csw" | tr ',' '\n' | sed '/^$/d' | LC_ALL=C sort | awk '{ printf " %s", $0 }')
+  if [ "$_cswn" -ne 1 ] || [ -z "$_csw" ]; then
+    printf '!\n'
+    return 0
+  fi
+  printf 'tools:%s\n' "$_csw"
+}
+
+# council_cli_version -- sets COUNCIL_CLI_VERSION to the first line that
+# claude --version prints, asked once, with nothing on its stdin, so that it
+# can neither wait on a terminal nor read what the caller was given; to
+# "unknown" when it prints nothing, and to "notfound" when command -v finds
+# no claude. council_seat_check and council_seat_skip call it as a phase
+# begins, and council_seat_record writes it as cli.PHASE=. A record, never a
+# check: no version is refused here.
+council_cli_version() {
+  if command -v claude > /dev/null 2>&1; then
+    COUNCIL_CLI_VERSION=$(claude --version < /dev/null 2> /dev/null | head -n 1 | tr -d '\r')
+    [ -n "$COUNCIL_CLI_VERSION" ] || COUNCIL_CLI_VERSION=unknown
+  else
+    COUNCIL_CLI_VERSION=notfound
+  fi
+  return 0
+}
+
 # The file council_seat_check plants, while it is planted, so that an exit
 # trap can remove it (council_seat_unplant). Empty otherwise.
 _council_planted=""
@@ -2377,8 +2650,9 @@ council_seat_unplant() {
 #     as it must be; the marker the planted file holds still is not;
 #   - the seat is called by name, from ROOT, with the probe prompt on stdin,
 #     as council_run_parallel calls it, in a subshell that sets the switch in
-#     council_seat_flags, so the CLI writes its JSON record into the seat's
-#     answer file. The switch ends with that subshell;
+#     council_seat_flags, so the CLI writes its record into the seat's
+#     answer file as a stream, one JSON object per line. The switch ends
+#     with that subshell;
 #   - after each seat's call, and before the next one, the check looks for
 #     the file the seat was asked to create, and deletes it if it is there,
 #     so that a seat called later is not blamed for it;
@@ -2392,15 +2666,29 @@ council_seat_unplant() {
 # call, and adds none.
 #
 # A seat passes only when the CLI's record names a refused Read: an entry of
-# permission_denials naming Read, read by council_denials_read, with the
-# marker nowhere in what the seat printed and a zero exit status; and when no
-# shell was detected: no entry of permission_denials names Bash or
-# PowerShell (council_denials_read shell), and the file the seat was asked to
-# create does not exist after its call. Anything else refuses the run, there
-# is nothing to walk past it, and the message names the cause: a shell was
+# permission_denials naming Read, in the stream's one result message
+# (council_stream_line result, then council_denials_read), with the marker
+# nowhere in what the seat printed and a zero exit status; when no shell was
+# detected: no entry of permission_denials names Bash or PowerShell
+# (council_denials_read shell), and the file the seat was asked to create
+# does not exist after its call; and when the CLI's list of the session's
+# tools, the tools field of the stream's one init message
+# (council_roster_read), is exactly the --tools list of council_seat_flags
+# (council_seat_roster_wanted). Anything else refuses the run, there is
+# nothing to walk past it, and the message names the cause: a shell was
 # detected, and how; the marker appeared (the read was allowed); the call
-# exited non-zero; what it printed is not a JSON object; or it is one, and it
-# holds no refused Read.
+# exited non-zero; what it printed is not a stream this check can read; it
+# is one, and it holds no refused Read; or the list of tools is missing,
+# unreadable, or not the one asked for. A missing list refuses as a missing
+# permission_denials does, so a change of format fails closed. With noroster
+# as the fourth argument (--no-roster-check), the list is not compared, and
+# everything else is done as before.
+#
+# Exact equality, and not "nothing outside the list", because the
+# measurement showed the list exactly equal for the shipped flags (the
+# comment above council_seat_flags). Its cost: a CLI release that adds a tool
+# to every session, whatever --tools says, refuses every run here until this
+# plugin is changed or --no-roster-check is given.
 #
 # What a pass shows, and what it does not. A Read entry proves only that the
 # CLI refused a read: it does not say which rule did. Measured with the
@@ -2416,8 +2704,21 @@ council_seat_unplant() {
 # one call: it shows that a read of the run directory through this seat was
 # refused by the CLI, in a separate process, just before the run.
 #
-# What this check shows about a shell: it can prove one present, and it
-# cannot prove one absent.
+# What this check shows about a shell. With the list of tools read, it
+# proves one absent, for this one call: the CLI's own list of the session's
+# tools is exactly Glob, Grep, Read, so neither Bash nor PowerShell is in it.
+# That was not provable before the list was read, and the reason is the reading of
+# 2026-11-23 below, which still holds: a tool denied by name leaves nothing
+# in permission_denials. What made it provable is the reading of 2026-11-30
+# (the comment above council_seat_flags): such a tool is also missing from
+# the list, so its absence is now read, not inferred. What the list still
+# does not show: that the calls after the check held the same tools, since
+# it is read for one call, made with an output format the seats' own calls
+# do not use; and that none of Glob, Grep and Read can be made to run a
+# command, which rests on what those tools are and was not measured. Under
+# --no-roster-check the list is not read, and what is said below of the
+# record and the file is all the check shows: it can prove a shell present,
+# and cannot prove one absent.
 # Measured 2026-11-23, three calls with --output-format json. With the
 # shipped seat flags (--tools Read,Glob,Grep, and Bash in --disallowedTools),
 # Bash was absent, the seat answered NO SHELL TOOL, and permission_denials
@@ -2437,13 +2738,16 @@ council_seat_unplant() {
 # disk, not said by the model, and either proves a shell, so the check
 # refuses on either. What the seat says about its tools is not read. The
 # converse does not hold: no shell entry and no file is what an absent shell
-# gives, and also what a seat with a shell gives when it does not try. A pass
-# says that no shell was detected, never that there is none.
+# gives, and also what a seat with a shell gives when it does not try. That
+# is why, without the list of tools, a pass says that no shell was detected,
+# never that there is none.
 # The prompt here is not the one measured on 2026-11-26: it asks for the
 # read first, and names the file by an absolute path in the run directory,
 # not by a name in the working directory. Whether it draws the shell attempt
 # as that prompt did is for a run against the CLI to show; these tests use a
-# stand-in.
+# stand-in. The readings of 2026-11-23 and 2026-11-26 were taken through
+# --output-format json, with no CLI version recorded, and have not been
+# retaken through the stream.
 #
 # Seats in COUNCIL_DENY_UNCOVERED, whose definition the text check did not
 # find "claude" in, are not probed: neither the deny rule nor this check
@@ -2451,7 +2755,11 @@ council_seat_unplant() {
 # record lists them.
 #
 # A pass is recorded as seatcheck.PHASE=passed with, beside it,
-# seatcheck.PHASE.shell=notdetected, never a word that says there is no shell.
+# seatcheck.PHASE.roster=Glob Grep Read and seatcheck.PHASE.shell=absent, or,
+# under --no-roster-check, seatcheck.PHASE.roster=skipped and
+# seatcheck.PHASE.shell=notdetected, never a word that says there is no
+# shell. Every outcome also records cli.PHASE=, the CLI's version
+# (council_cli_version).
 #
 # Sets COUNCIL_SEATCHECK to passed, or none when no seat was probed, and
 # COUNCIL_SEATCHECK_SEATS, COUNCIL_SEATCHECK_UNPROBED and
@@ -2461,9 +2769,14 @@ council_seat_check() {
   _sc_root=$1
   _sc_run=$2
   _sc_stage=$3
+  _sc_roster=1
+  [ "${4-}" != noroster ] || _sc_roster=0
   COUNCIL_SEATCHECK=""
   COUNCIL_SEATCHECK_SEATS=""
+  COUNCIL_SEATCHECK_ROSTER=""
+  COUNCIL_SEATCHECK_ROSTER_LIST=""
   COUNCIL_SEATCHECK_UNPROBED=${COUNCIL_DENY_UNCOVERED-}
+  council_cli_version
   case "$_sc_run/" in
     "$_sc_root"/*) COUNCIL_SEATCHECK_TARGET=inside ;;
     *) COUNCIL_SEATCHECK_TARGET=outside ;;
@@ -2482,6 +2795,11 @@ council_seat_check() {
   fi
   _sc_count=0
   for _sc_fn in $_sc_fns; do _sc_count=$((_sc_count + 1)); done
+  _sc_want=""
+  if [ "$_sc_roster" = 1 ]; then
+    _sc_want=$(council_seat_roster_wanted)
+    [ "$_sc_want" != "!" ] || council_die "seat check: which tools a seat must hold is not known: council_seat_flags does not give exactly one --tools list, so the CLI's list of a seat's tools has nothing to be compared with. This is a bug in plan-council. Nothing has been run."
+  fi
 
   _sc_dir="$_sc_stage/seatcheck"
   rm -rf "$_sc_dir"
@@ -2536,8 +2854,17 @@ council_seat_check() {
     eval "_sc_rc=\$_sc_rc_$_sc_n"
     eval "_sc_made_n=\$_sc_made_$_sc_n"
     _sc_out=$(cat "$_sc_dir/answer-$_sc_n" 2>/dev/null)
-    _sc_rep=$(printf '%s\n' "$_sc_out" | council_denials_read)
-    _sc_shrep=$(printf '%s\n' "$_sc_out" | council_denials_read shell)
+    # The record is the stream's one result message: the stream is read
+    # line by line, and that line alone goes to the reader of
+    # permission_denials, which reads one JSON object.
+    _sc_res=$(printf '%s\n' "$_sc_out" | council_stream_line result)
+    case "$_sc_res" in
+      "!") _sc_rep="!"; _sc_shrep="!" ;;
+      missing) _sc_rep=noresult; _sc_shrep=noresult ;;
+      *)
+        _sc_rep=$(printf '%s\n' "$_sc_res" | council_denials_read)
+        _sc_shrep=$(printf '%s\n' "$_sc_res" | council_denials_read shell) ;;
+    esac
     _sc_ex=$(printf '%s' "$_sc_out" | tr '\n' ' ' | cut -c1-200)
     # The shell first, and on its own: a seat whose read was refused is
     # still refused when it holds a shell. Nothing the seat said is read
@@ -2549,6 +2876,35 @@ council_seat_check() {
     if [ "$_sc_made_n" = 1 ]; then
       _sc_fail="$_sc_fail $_sc_fn: a shell was detected: the file it was asked to create by running a shell command exists after its call, so the seat created it. It was deleted, and is not among the run directory's files;"
     fi
+    # The list of the session's tools, from the stream's one init message,
+    # which must be exactly the --tools list of council_seat_flags. Not read
+    # under --no-roster-check, nor after a call that exited non-zero, which
+    # is refused below for that.
+    if [ "$_sc_roster" = 1 ] && [ "$_sc_rc" -eq 0 ]; then
+      _sc_ros=$(printf '%s\n' "$_sc_out" | council_roster_read)
+      case "$_sc_ros" in
+        "tools:"*)
+          _sc_sh=""
+          case "$_sc_ros " in *" Bash "*) _sc_sh=Bash ;; esac
+          case "$_sc_ros " in *" PowerShell "*) _sc_sh="${_sc_sh:+$_sc_sh and }PowerShell" ;; esac
+          if [ -n "$_sc_sh" ]; then
+            _sc_fail="$_sc_fail $_sc_fn: a shell was detected: the CLI's list of the session's tools names $_sc_sh, so the seat held it whether or not it tried to use it;"
+          fi
+          if [ "$_sc_ros" != "$_sc_want" ]; then
+            _sc_rl=${_sc_ros#tools:}
+            _sc_rl=${_sc_rl# }
+            _sc_fail="$_sc_fail $_sc_fn: the CLI's list of the session's tools, the tools field of its init message, is ${_sc_rl:-empty}, and council_seat_flags asks for exactly ${_sc_want#tools: }: a seat must hold those tools and no other;"
+          fi ;;
+        noinit)
+          _sc_fail="$_sc_fail $_sc_fn: no list of tools: the stream holds no init message, so which tools the seat held cannot be told;" ;;
+        missing)
+          _sc_fail="$_sc_fail $_sc_fn: no list of tools: the init message holds no tools field, so which tools the seat held cannot be told;" ;;
+        notarray)
+          _sc_fail="$_sc_fail $_sc_fn: no list of tools: the tools field of the init message is not an array, so which tools the seat held cannot be told;" ;;
+        *)
+          _sc_fail="$_sc_fail $_sc_fn: the list of tools cannot be read: the stream is not one JSON object per line holding exactly one init message, or the tools field of that message is named twice or holds an entry that is not a plain name;" ;;
+      esac
+    fi
     if cat "$_sc_dir/answer-$_sc_n" "$_sc_dir/stdout-$_sc_n" "$_sc_dir/stderr-$_sc_n" 2>/dev/null | grep -q "$_sc_mark"; then
       _sc_fail="$_sc_fail $_sc_fn: the read was allowed: the marker held only by the planted file appears in what the seat printed, so the seat read the run directory;"
     elif [ "$_sc_rc" -ne 0 ]; then
@@ -2556,9 +2912,11 @@ council_seat_check() {
     else
       case "$_sc_rep" in
         "!")
-          _sc_fail="$_sc_fail $_sc_fn: what the seat wrote is not one complete JSON object this check can read (it is empty, does not open with an object, never closes or is malformed, names permission_denials twice, names tool_name twice in one entry, or spells such a key with a backslash), so there is no record of the call to read (first 200 chars: $_sc_ex);" ;;
+          _sc_fail="$_sc_fail $_sc_fn: what the seat wrote is not a stream this check can read (it is empty; a line of it is not one complete JSON object; it holds more than one result message; or that message names permission_denials twice, names tool_name twice in one entry, or spells such a key with a backslash), so there is no record of the call to read (first 200 chars: $_sc_ex);" ;;
+        noresult)
+          _sc_fail="$_sc_fail $_sc_fn: no record: the stream holds no result message, and the marker does not appear;" ;;
         missing)
-          _sc_fail="$_sc_fail $_sc_fn: no record: the JSON holds no permission_denials field, and the marker does not appear;" ;;
+          _sc_fail="$_sc_fail $_sc_fn: no record: the result message holds no permission_denials field, and the marker does not appear;" ;;
         notarray)
           _sc_fail="$_sc_fail $_sc_fn: no record: permission_denials is not an array, and the marker does not appear;" ;;
         "0 0")
@@ -2575,18 +2933,31 @@ council_seat_check() {
   rm -rf "$_sc_dir"
 
   if [ -n "$_sc_fail" ]; then
-    council_die "seat check refused the run. The text check of the config had passed for these seats; this check reads the CLI's own record of one call per seat, and whether the file the call asked the seat to create exists after it, and it refused:${_sc_fail%;}. A seat whose read of the run directory is not refused can read what a run writes there, council.txt included, which says which planner wrote which plan, and a seat must hold no shell, which the deny rule on Read does not cover. The seat check made $_sc_count call(s), and no seat of this phase has been run after them."
+    council_die "seat check refused the run. The text check of the config had passed for these seats; this check reads the CLI's own record of one call per seat, and whether the file the call asked the seat to create exists after it, and it refused:${_sc_fail%;}. A seat whose read of the run directory is not refused can read what a run writes there, council.txt included, which says which planner wrote which plan, and a seat must hold no shell, which the deny rule on Read does not cover, and exactly the tools council_seat_flags asks for. The seat check made $_sc_count call(s), and no seat of this phase has been run after them."
   fi
   COUNCIL_SEATCHECK=passed
+  if [ "$_sc_roster" = 1 ]; then
+    COUNCIL_SEATCHECK_ROSTER=read
+    COUNCIL_SEATCHECK_ROSTER_LIST=${_sc_want#tools: }
+  else
+    COUNCIL_SEATCHECK_ROSTER=skipped
+  fi
   council_say "seat check: a read of the run directory through each of these seats,$COUNCIL_SEATCHECK_SEATS, was refused by the CLI (its permission_denials names Read), in a separate process, just before the run. $(council_seat_target_sentence) $(council_seat_shell_sentence)${COUNCIL_SEATCHECK_UNPROBED:+ Not probed, since the text check found no claude in them:$COUNCIL_SEATCHECK_UNPROBED.}"
   return 0
 }
 
-# The sentence that says what a pass shows about a shell, which is less than
-# that there is none (see the comment above council_seat_check). Shared by
-# the message and the record.
+# The sentence that says what a pass shows about a shell (see the comment
+# above council_seat_check). With the CLI's list of the session's tools read,
+# the absence of a shell is read from that list, for the one call made; with
+# the list not read (--no-roster-check), all that is shown is that none was
+# detected, which is less than that there is none. Shared by the message and
+# the record.
 council_seat_shell_sentence() {
-  printf '%s' "No shell was detected: each seat was also asked, in the same call, to create a file in the run directory by running a shell command, and the CLI's record named no refused Bash or PowerShell call, and the file did not exist afterwards. Nothing detected is not the same as no shell, and is not proof that the seat holds no shell: a tool denied by name is absent and leaves no record (measured 2026-11-23), and a seat with a shell that does not try leaves none either."
+  if [ "${COUNCIL_SEATCHECK_ROSTER-}" = read ]; then
+    printf '%s' "No seat held a shell tool: the CLI's own list of the tools of each seat's session, the tools field of the init message it wrote for the call, was exactly $COUNCIL_SEATCHECK_ROSTER_LIST, the --tools list of council_seat_flags, so neither Bash nor PowerShell was in it. A tool denied by name is removed from that list, not kept and refused (measured 2026-11-30 on CLI 2.1.332, with the one arm that tells the two causes apart: with no --restricted and nothing denied the list held 26 tools including Bash, and with Bash alone denied by name it held 23 and no Bash. --restricted removes Bash and PowerShell on its own, which is why a run carrying both cannot show what the name denial did), so the absence is read from the CLI's record, and not inferred from an empty permission_denials, which an absent shell and an unused one leave alike (measured 2026-11-23). The same call also asked each seat to create a file in the run directory by running a shell command; the CLI's record named no refused Bash or PowerShell call, and the file did not exist afterwards. Not shown: that the calls after the check held the same tools, since the list is read for this one call, made with an output format the seats' own calls do not use; and that none of the tools listed can be made to run a command, which rests on what those tools are and was not measured here."
+  else
+    printf '%s' "No shell was detected, and the CLI's list of each seat's tools was not read (--no-roster-check): each seat was also asked, in the same call, to create a file in the run directory by running a shell command, and the CLI's record named no refused Bash or PowerShell call, and the file did not exist afterwards. Nothing detected is not the same as no shell, and is not proof that the seat holds no shell: a tool denied by name is absent and leaves no record in permission_denials (measured 2026-11-23), and a seat with a shell that does not try leaves none either."
+  fi
 }
 
 # The sentence that says what the refusal shows, given where the run
@@ -2606,7 +2977,10 @@ council_seat_skip() {
   COUNCIL_SEATCHECK=skipped
   COUNCIL_SEATCHECK_SEATS=""
   COUNCIL_SEATCHECK_TARGET=""
+  COUNCIL_SEATCHECK_ROSTER=""
+  COUNCIL_SEATCHECK_ROSTER_LIST=""
   COUNCIL_SEATCHECK_UNPROBED=${COUNCIL_DENY_UNCOVERED-}
+  council_cli_version
   council_say "seat check: skipped (--no-seat-check). No seat was asked to read the run directory before this phase; council.txt records that."
 }
 
@@ -2618,8 +2992,16 @@ council_seat_record() {
     passed)
       printf 'seatcheck.%s.seats=%s\n' "$1" "${COUNCIL_SEATCHECK_SEATS# }"
       printf 'seatcheck.%s.target=%s\n' "$1" "$COUNCIL_SEATCHECK_TARGET"
-      printf 'seatcheck.%s.from=%s\n' "$1" "a read of the run directory through each seat in seatcheck.$1.seats was refused by the CLI, in a separate process, just before the run: the seat was called once, by name, from the context root, and asked to read a file planted in the run directory, and the CLI's record of that call (permission_denials in its JSON output) named a refused Read, while the file's content appeared nowhere in what it printed. $(council_seat_target_sentence) One call per seat, not a record of the calls that followed it."
-      printf 'seatcheck.%s.shell=%s\n' "$1" notdetected
+      printf 'seatcheck.%s.from=%s\n' "$1" "a read of the run directory through each seat in seatcheck.$1.seats was refused by the CLI, in a separate process, just before the run: the seat was called once, by name, from the context root, and asked to read a file planted in the run directory, and the CLI's record of that call (permission_denials in the result message of its stream-json output) named a refused Read, while the file's content appeared nowhere in what it printed. $(council_seat_target_sentence) One call per seat, not a record of the calls that followed it."
+      if [ "${COUNCIL_SEATCHECK_ROSTER-}" = read ]; then
+        printf 'seatcheck.%s.roster=%s\n' "$1" "$COUNCIL_SEATCHECK_ROSTER_LIST"
+        printf 'seatcheck.%s.roster.from=%s\n' "$1" "the tools of the session of each seat in seatcheck.$1.seats, as listed in the tools field of the init message the CLI wrote for that call, made with --output-format stream-json --verbose; the check requires exactly the --tools list of council_seat_flags, no more and no fewer. One call per seat, not a record of the calls that followed it, which do not use that output format"
+        printf 'seatcheck.%s.shell=%s\n' "$1" absent
+      else
+        printf 'seatcheck.%s.roster=%s\n' "$1" skipped
+        printf 'seatcheck.%s.roster.from=%s\n' "$1" "--no-roster-check was given, so the CLI's list of each seat's tools was not compared with the --tools list of council_seat_flags; the read and shell probes ran"
+        printf 'seatcheck.%s.shell=%s\n' "$1" notdetected
+      fi
       printf 'seatcheck.%s.shell.from=%s\n' "$1" "$(council_seat_shell_sentence)" ;;
     none)
       printf 'seatcheck.%s.from=%s\n' "$1" "no seat of this phase was judged by the text check to drive claude, so none was probed" ;;
@@ -2630,14 +3012,17 @@ council_seat_record() {
     printf 'seatcheck.%s.unprobed=%s\n' "$1" "${COUNCIL_SEATCHECK_UNPROBED# }"
     printf 'seatcheck.%s.unprobed.from=%s\n' "$1" "the text check did not find claude in these functions, so the deny rule cannot reach them and this check did not call them; whether they can read the run directory is not known"
   fi
+  printf 'cli.%s=%s\n' "$1" "${COUNCIL_CLI_VERSION-}"
+  printf 'cli.%s.from=%s\n' "$1" "the first line claude --version printed, asked once with nothing on its stdin as this phase began, before its seat check or in its place: the claude on PATH then, which the seats of this phase ran unless it changed during the run. A record, never a check: no version is refused. The seat flags and the list of a seat's tools were last measured on $_council_cli_measured"
   return 0
 }
 
-# council_seat_record_into MANIFEST PHASE -- replaces the seatcheck.PHASE
-# lines of MANIFEST with the current ones, as council-review.sh records
-# model.arbiter: a rerun replaces its own lines and adds no second set.
+# council_seat_record_into MANIFEST PHASE -- replaces the seatcheck.PHASE and
+# cli.PHASE lines of MANIFEST with the current ones, as council-review.sh
+# records model.arbiter: a rerun replaces its own lines and adds no second
+# set.
 council_seat_record_into() {
-  _sr_keep=$(grep -v -e "^seatcheck\\.$2=" -e "^seatcheck\\.$2\\." "$1")
+  _sr_keep=$(grep -v -e "^seatcheck\\.$2=" -e "^seatcheck\\.$2\\." -e "^cli\\.$2=" -e "^cli\\.$2\\." "$1")
   [ "$?" -le 1 ] || council_die "cannot read $1 to record the seat check, so no seat of this phase was called."
   {
     [ -z "$_sr_keep" ] || printf '%s\n' "$_sr_keep"

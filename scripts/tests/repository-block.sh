@@ -15,7 +15,8 @@
 # directory, which is removed on exit, and GIT_CEILING_DIRECTORIES keeps git
 # from finding any repository above it. A stand-in "claude", first on PATH,
 # saves the prompt it receives on stdin, byte for byte, to one file per call,
-# and answers with a plain text long enough to be accepted. The runners are
+# and answers with a plain text long enough to be accepted; asked --version,
+# it answers that alone and saves nothing. The runners are
 # called with --no-seat-check and no mode, so the only calls are the seats'
 # own, and the assertions read the exact bytes each seat was sent.
 set -u
@@ -261,6 +262,12 @@ mkdir -p "$T_TMP/bin" "$T_TMP/tmp" "$T_TMP/in"
 cat > "$T_TMP/bin/claude" <<'STUB'
 #!/bin/sh
 # Stand-in claude for scripts/tests/repository-block.sh. See that file.
+# --version is answered first, before stdin is read or saved: the runners ask
+# it once per phase, and it is not a seat's call or a prompt.
+if [ "$#" -eq 1 ] && [ "$1" = --version ]; then
+  echo "9.9.9 (Claude Code stand-in)"
+  exit 0
+fi
 # The name carries the phase as well as the pid: an attack stand-in and the
 # arbiter one can share a pid, because Cygwin reuses a freed one and the
 # arbiter runs after the attacks. With the pid alone, one capture then
@@ -359,6 +366,7 @@ for T_SH in $T_SHELLS; do
   esac
   t_load
   t_same "$T_N council-plan.sh, a clean tree: prompts sent" 2 "$T_NP"
+  t_same "$T_N council-plan.sh, a clean tree: council.txt, the CLI's version" "9.9.9 (Claude Code stand-in)" "$(sed -n 's/^cli\.plan=//p' "$T_RUN/council.txt")"
   if cmp -s "$P1" "$P2"; then _t_got=identical; else _t_got=different; fi
   t_same "$T_N council-plan.sh, a clean tree: the two planners' prompts, byte for byte" identical "$_t_got"
   if cmp -s "$P1" "$T_RUN/prompt.md"; then _t_got=identical; else _t_got=different; fi

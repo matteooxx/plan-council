@@ -1911,6 +1911,47 @@ t_same "no project config: council-doctor.sh stdout, the planners line" "  ok   
 _t_got=$(grep -c '^  note  the text check found no claude in the definition of:' "$T_TMP/doctor-default.out")
 t_same "no project config: council-doctor.sh stdout, notes on an uncovered planner" 0 "$_t_got"
 
+# The installed CLI's version against the one the seat flags and the seat
+# check were last measured on (_council_cli_measured in lib.sh): a note when
+# they differ, never a FAIL. A stand-in claude answers --version with
+# STUB_V, and writes to $T_TMP/doctor-version-stdin any line it finds on its
+# stdin, which the doctor is given from a file: a version call given nothing
+# on stdin finds none.
+mkdir -p "$T_TMP/verbin"
+cat > "$T_TMP/verbin/claude" <<STUB
+#!/bin/sh
+if [ "\$#" -eq 1 ] && [ "\$1" = --version ]; then
+  if IFS= read -r l; then printf '%s\n' "\$l" >> "$T_TMP/doctor-version-stdin"; fi
+  printf '%s\n' "\$STUB_V"
+  exit 0
+fi
+exit 1
+STUB
+chmod +x "$T_TMP/verbin/claude"
+printf 'the doctor stdin\n' > "$T_TMP/doctor-stdin"
+for _t_v in other measured; do
+  case "$_t_v" in
+    other) STUB_V="1.0.0 (Claude Code)" ;;
+    measured) STUB_V="$_council_cli_measured (Claude Code)" ;;
+  esac
+  : > "$T_TMP/doctor-version-stdin"
+  STUB_V=$STUB_V PATH="$T_TMP/verbin:$PATH" TMPDIR="$T_TMP/tmp" COUNCIL_CONFIG="$T_PLUGIN/config/council.conf" \
+    sh "$T_PLUGIN/scripts/council-doctor.sh" --root "$T_TMP/root" --no-model-check \
+    < "$T_TMP/doctor-stdin" > "$T_TMP/doctor-$_t_v.out" 2> /dev/null
+  _t_got=$(grep -c -x -F "  ok    claude: $STUB_V" "$T_TMP/doctor-$_t_v.out")
+  t_same "claude $STUB_V: council-doctor.sh stdout, the ok line with its version" 1 "$_t_got"
+  _t_got=$(grep -c 'last measured' "$T_TMP/doctor-$_t_v.out")
+  case "$_t_v" in
+    other) t_same "claude $STUB_V: council-doctor.sh stdout, notes on the version" 1 "$_t_got" ;;
+    measured) t_same "claude $STUB_V: council-doctor.sh stdout, notes on the version" 0 "$_t_got" ;;
+  esac
+  _t_got=$(grep -c '^  FAIL .*version' "$T_TMP/doctor-$_t_v.out")
+  t_same "claude $STUB_V: council-doctor.sh stdout, FAIL lines on the version" 0 "$_t_got"
+  t_same "claude $STUB_V: council-doctor.sh, what the --version call found on its stdin" "" "$(cat "$T_TMP/doctor-version-stdin")"
+done
+_t_got=$(grep '^  note  .*last measured' "$T_TMP/doctor-other.out")
+t_same "claude 1.0.0: council-doctor.sh stdout, the note" "  note  claude 1.0.0 (Claude Code) is not $_council_cli_measured, the version the seat flags and the list of a seat's tools were last measured on; nothing refuses it, and council.txt records the version each phase ran" "$_t_got"
+
 echo "The CLI a planner drives"
 
 # council_check_planners refuses a planner whose definition names a known CLI
