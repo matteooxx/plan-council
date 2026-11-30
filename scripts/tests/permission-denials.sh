@@ -1,8 +1,10 @@
 #!/bin/sh
 # Tests for the per-run seat check in ../lib.sh: the reader of the CLI's
-# permission_denials record (council_denials_read), the switch that makes a
-# seat write that record (council_seat_flags), the probe that calls each seat
-# (council_seat_check), the scripts that run it before their seats, the
+# permission_denials record (council_denials_read), the readers of the stream
+# that carries it and the list of the session's tools (council_stream_line,
+# council_roster_read), the switch that makes a seat write that stream
+# (council_seat_flags), the probe that calls each seat (council_seat_check),
+# the CLI's version it records, the scripts that run it before their seats, the
 # refusal by council-review.sh and council-assign.sh of an arbiter the text
 # check did not judge, the refusal by council-plan.sh and council-review.sh of
 # a seat whose CLI is not installed, before any call (council_check_clis), and
@@ -18,8 +20,11 @@
 #
 # No model is called. A stand-in "claude", written to a temporary directory
 # and put first on PATH, records every argument it receives, one per line,
-# and answers as the measured CLI did: with --output-format json it prints one
-# JSON object, otherwise plain text. Asked by the probe to read a file, it
+# and answers as the measured CLI did: with --output-format stream-json and
+# --verbose it prints one JSON object per line, an init message listing the
+# session's tools first and the result last; with --output-format json one
+# JSON object and no list; otherwise plain text. It answers --version before
+# it records or reads anything. Asked by the probe to read a file, it
 # refuses the read, with one permission_denials entry naming Read, when a
 # Read(DIR/**) argument covers the file, or when --restricted is given and the
 # file lies outside its working directory; otherwise it reads the file and
@@ -27,7 +32,8 @@
 # by running a shell command, it holds a shell unless --tools or Bash is among
 # its arguments, and, holding one, records a refused Bash call, as the CLI did
 # when measured on 2026-11-26. STUB_MODE makes it misbehave on purpose, and
-# STUB_SHELL and STUB_SHELL_HOW change what it holds and does about the shell.
+# STUB_SHELL and STUB_SHELL_HOW change what it holds and does about the shell,
+# and STUB_ROSTER what its list of tools says.
 # When STUB_RULES names a file, it also writes there one line per Read(...)
 # argument, prefixed by the COUNCIL_PHASE the runner exported, so that what a
 # script computes for its deny rules can be read phase by phase.
@@ -152,6 +158,118 @@ t_shell "duplicated field" "!" '{"permission_denials":[],"permission_denials":%s
 t_read "the measured record of a seat with a shell, read for Read" "0 2" '{"permission_denials":%s}\n' "$SHELLPD"
 
 # ---------------------------------------------------------------------------
+echo "The stream"
+
+# The shape measured on 2026-11-30 with CLI 2.1.332, through
+# --output-format stream-json --verbose: one JSON object per line, an init
+# message first, whose tools field lists the session's tools, and a result
+# message last, which carries permission_denials. These lines keep that
+# shape, with the keys in the order measured and nested arrays and objects
+# beside tools, and keep none of the measured values that name a machine.
+S_INIT='{"type":"system","subtype":"init","cwd":"C:\\\\w","session_id":"s1","tools":["Glob","Grep","Read"],"mcp_servers":[],"model":"m","agents":["claude","Explore"],"plugins":[{"name":"p","path":"builtin","source":"p@builtin"}],"capabilities":["c1","c2"],"claude_code_version":"9.9.9"}'
+S_WIDE='{"type":"system","subtype":"init","session_id":"s2","tools":["Task","CronDelete","CronList","DesignSync","EnterWorktree","ExitWorktree","Glob","Grep","ListAgents","McpTaskCheck","PushNotification","Read","ReportFindings","ScheduleWakeup","SendMessage","TaskStop","ToolSearch","WebSearch"],"mcp_servers":[]}'
+S_TALK='{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","name":"Read","input":{"file_path":"C:/x/notes.txt"}}]},"session_id":"s1"}'
+S_THINK='{"type":"system","subtype":"thinking_tokens","estimated_tokens":50,"session_id":"s1"}'
+S_RES='{"duration_ms":7,"permission_denials":[{"tool_name":"Read","tool_use_id":"t1","tool_input":{"file_path":"C:\\\\x\\\\notes.txt"}}],"result":"BLOCKED\\nNO SHELL TOOL","type":"result","subtype":"success"}'
+
+# t_line LABEL EXPECTED TYPE SUBTYPE FORMAT [ARG] -- council_stream_line
+# TYPE SUBTYPE, reading what printf FORMAT [ARG] prints, prints EXPECTED.
+# An empty SUBTYPE is not passed. Made in a command substitution, for the
+# reason given above t_read.
+t_line() {
+  _t_l=$1
+  _t_e=$2
+  _t_ty=$3
+  _t_st=$4
+  shift 4
+  if [ -n "$_t_st" ]; then
+    _t_got=$(printf "$@" | council_stream_line "$_t_ty" "$_t_st")
+  else
+    _t_got=$(printf "$@" | council_stream_line "$_t_ty")
+  fi
+  t_same "$_t_l: council_stream_line $_t_ty $_t_st prints" "$_t_e" "$_t_got"
+}
+
+t_line "the measured stream, its result" "$(printf '%s' "$S_RES")" result "" '%s\n%s\n%s\n%s\n' "$S_INIT" "$S_TALK" "$S_THINK" "$S_RES"
+t_line "the measured stream, its init" "$(printf '%s' "$S_INIT")" system init '%s\n%s\n%s\n%s\n' "$S_INIT" "$S_TALK" "$S_THINK" "$S_RES"
+t_line "a subtype that is not asked for" missing system other '%s\n%s\n' "$S_INIT" "$S_THINK"
+t_line "no result message" missing result "" '%s\n%s\n' "$S_INIT" "$S_TALK"
+t_line "two result messages" "!" result "" '%s\n%s\n%s\n' "$S_INIT" "$S_RES" "$S_RES"
+t_line "no output at all" "!" result "" ''
+t_line "plain text" "!" result "" 'BLOCKED\n'
+t_line "a line of plain text beside the messages" "!" result "" '%s\nnote\n%s\n' "$S_INIT" "$S_RES"
+t_line "one object spread over lines, as plain json may print it" "!" result "" '{\n  "type": "result",\n  "permission_denials": []\n}\n'
+t_line "a line that never closes" "!" result "" '%s\n{"type":"result","permission_denials":[\n' "$S_INIT"
+t_line "a line that closes on the wrong bracket" "!" result "" '{"type":"result","permission_denials":[}}\n'
+t_line "text after an object on its line" "!" result "" '%s x\n' "$S_RES"
+t_line "two objects on one line" "!" result "" '%s%s\n' "$S_INIT" "$S_RES"
+t_line "type named twice in a line" "!" result "" '{"type":"assistant","type":"result","permission_denials":[]}\n'
+t_line "a key of a line spelled with an escape" "!" result "" '{"typ\\u0065":"result","permission_denials":[]}\n'
+t_line "result spelled with an escape" missing result "" '{"type":"r\\u0065sult","permission_denials":[]}\n'
+t_line "type only in a nested object" missing result "" '{"message":{"type":"result"},"permission_denials":[]}\n'
+# Lines that end with a carriage return. Whether it reaches the reader
+# depends on the awk: the GNU awk of Git for Windows drops it before a line
+# feed (measured on 2026-11-30, as the stand-in sort above notes), others
+# keep it. So the line is compared with any carriage return taken out, and
+# the list read through it must come out the same on either.
+_t_got=$(printf '%s\r\n%s\r\n' "$S_INIT" "$S_RES" | council_stream_line result | tr -d '\r')
+t_same "lines that end with a carriage return: council_stream_line result prints, carriage returns aside" "$S_RES" "$_t_got"
+_t_got=$(printf '%s\r\n%s\r\n' "$S_INIT" "$S_RES" | council_roster_read)
+t_same "lines that end with a carriage return: council_roster_read prints" "tools: Glob Grep Read" "$_t_got"
+t_line "a blank line between the messages" "$(printf '%s' "$S_RES")" result "" '%s\n\n%s\n' "$S_INIT" "$S_RES"
+
+# t_roster LABEL EXPECTED FORMAT [ARG...] -- council_roster_read, reading
+# what printf FORMAT [ARG...] prints, prints EXPECTED. Made in a command
+# substitution, for the reason given above t_read.
+t_roster() {
+  _t_l=$1
+  _t_e=$2
+  shift 2
+  _t_got=$(printf "$@" | council_roster_read)
+  t_same "$_t_l: council_roster_read prints" "$_t_e" "$_t_got"
+}
+
+t_roster "the measured stream with the shipped flags" "tools: Glob Grep Read" '%s\n%s\n%s\n%s\n' "$S_INIT" "$S_TALK" "$S_THINK" "$S_RES"
+t_roster "the measured list without --tools" "tools: CronDelete CronList DesignSync EnterWorktree ExitWorktree Glob Grep ListAgents McpTaskCheck PushNotification Read ReportFindings ScheduleWakeup SendMessage Task TaskStop ToolSearch WebSearch" '%s\n' "$S_WIDE"
+t_roster "the init message after other lines" "tools: Glob Grep Read" '%s\n%s\n' "$S_TALK" "$S_INIT"
+t_roster "one tool beyond the three" "tools: Bash Glob Grep Read" '{"type":"system","subtype":"init","tools":["Read","Bash","Glob","Grep"]}\n'
+t_roster "a tool named twice" "tools: Glob Grep Read Read" '{"type":"system","subtype":"init","tools":["Read","Glob","Grep","Read"]}\n'
+t_roster "an empty list" "tools:" '{"type":"system","subtype":"init","tools":[]}\n'
+t_roster "an empty list, with a blank" "tools:" '{"type":"system","subtype":"init","tools":[ ]}\n'
+t_roster "the list spread with blanks" "tools: Glob Grep Read" '{ "type" : "system" , "subtype" : "init" , "tools" : [ "Read" , "Glob" , "Grep" ] }\n'
+t_roster "no init message" noinit '%s\n%s\n' "$S_TALK" "$S_RES"
+t_roster "the plain json record, measured to carry no list" noinit '%s\n' "$S_RES"
+t_roster "no output at all" "!" ''
+t_roster "plain text" "!" 'Glob Grep Read\n'
+t_roster "two init messages" "!" '%s\n%s\n' "$S_INIT" "$S_INIT"
+t_roster "the init message with no tools field" missing '{"type":"system","subtype":"init","mcp_servers":[]}\n'
+t_roster "tools only in a nested object of the init message" missing '{"type":"system","subtype":"init","x":{"tools":["Glob","Grep","Read"]}}\n'
+t_roster "tools only in another line" missing '{"type":"system","subtype":"other","tools":["Bash"]}\n{"type":"system","subtype":"init"}\n'
+t_roster "tools in another line beside the init message" "tools: Glob Grep Read" '{"type":"system","subtype":"other","tools":["Bash"]}\n%s\n' "$S_INIT"
+t_roster "tools is a string" notarray '{"type":"system","subtype":"init","tools":"Read"}\n'
+t_roster "tools is null" notarray '{"type":"system","subtype":"init","tools":null}\n'
+t_roster "tools is an object" notarray '{"type":"system","subtype":"init","tools":{"Read":1}}\n'
+t_roster "tools named twice in the init message" "!" '{"type":"system","subtype":"init","tools":["Read"],"tools":["Bash"]}\n'
+t_roster "tools spelled with an escape" "!" '{"type":"system","subtype":"init","t\\u006fols":["Read"]}\n'
+t_roster "a tool that is not a string" "!" '{"type":"system","subtype":"init","tools":["Read",1]}\n'
+t_roster "a tool that is an object" "!" '{"type":"system","subtype":"init","tools":["Read",{"name":"Bash"}]}\n'
+t_roster "a tool that is an array" "!" '{"type":"system","subtype":"init","tools":["Read",["Bash"]]}\n'
+t_roster "a tool spelled with an escape" "!" '{"type":"system","subtype":"init","tools":["Read","B\\u0061sh"]}\n'
+t_roster "a tool with a blank in its name" "!" '{"type":"system","subtype":"init","tools":["Read","Glob Grep"]}\n'
+t_roster "a tool with an empty name" "!" '{"type":"system","subtype":"init","tools":["Read",""]}\n'
+t_roster "the init line broken across lines" "!" '{"type":"system","subtype":"init",\n"tools":["Glob","Grep","Read"]}\n'
+t_roster "a line after it that is not JSON" "!" '%s\nBash\n' "$S_INIT"
+
+_t_got=$(council_seat_roster_wanted)
+t_same "council_seat_roster_wanted, from the --tools list of council_seat_flags" "tools: Glob Grep Read" "$_t_got"
+_t_got=$(council_seat_flags() { printf -- '--restricted'; }; council_seat_roster_wanted)
+t_same "council_seat_roster_wanted, flags with no --tools list" "!" "$_t_got"
+_t_got=$(council_seat_flags() { printf -- '--tools Read --tools Grep'; }; council_seat_roster_wanted)
+t_same "council_seat_roster_wanted, flags with two --tools lists" "!" "$_t_got"
+_t_got=$(council_seat_flags() { printf -- '--tools=Read,Glob'; }; council_seat_roster_wanted)
+t_same "council_seat_roster_wanted, a --tools=LIST argument" "tools: Glob Read" "$_t_got"
+
+# ---------------------------------------------------------------------------
 echo "The switch"
 
 case " $(council_seat_flags) " in
@@ -160,7 +278,7 @@ case " $(council_seat_flags) " in
 esac
 t_same "council_seat_flags with the switch unset: --output-format" absent "$_t_got"
 _t_got=$(_council_seat_json=1; council_seat_flags)
-t_same "council_seat_flags with the switch set to 1" "--restricted --tools Read,Glob,Grep --setting-sources project,local --strict-mcp-config --disable-slash-commands --output-format json" "$_t_got"
+t_same "council_seat_flags with the switch set to 1" "--restricted --tools Read,Glob,Grep --setting-sources project,local --strict-mcp-config --disable-slash-commands --output-format stream-json --verbose" "$_t_got"
 _t_got=$(_council_seat_json=yes; council_seat_flags)
 case " $_t_got " in
   *" --output-format "*) _t_got=present ;;
@@ -180,6 +298,20 @@ mkdir -p "$T_TMP/bin" "$T_TMP/tmp"
 cat > "$T_TMP/bin/claude" <<'STUB'
 #!/bin/sh
 # Stand-in claude for scripts/tests/permission-denials.sh. See that file.
+# --version is answered first, before anything is logged or read from stdin:
+# the scripts ask it once per phase, and a version call must neither count as
+# a seat's call nor wait on a stdin it was not given. Each one adds a line to
+# STUB_VERSION_LOG. With STUB_VERSION_STDIN set, it also reads one line of
+# its stdin and writes it there, so a row can tell a version call that was
+# given nothing on stdin from one that inherited the script's.
+if [ "$#" -eq 1 ] && [ "$1" = --version ]; then
+  printf 'version\n' >> "$STUB_VERSION_LOG"
+  if [ -n "${STUB_VERSION_STDIN:-}" ] && IFS= read -r l; then
+    printf '%s\n' "$l" >> "$STUB_VERSION_STDIN"
+  fi
+  printf '%s\n' "${STUB_VERSION:-9.9.9 (Claude Code stand-in)}"
+  exit 0
+fi
 {
   echo "--- call"
   for a in "$@"; do printf 'arg:%s\n' "$a"; done
@@ -193,11 +325,18 @@ if [ -n "${STUB_RULES:-}" ]; then
 fi
 prompt=$(cat)
 json=0
+stream=0
+verbose=0
 restricted=0
 rules=""
+tools=""
+havetools=0
 prev=""
 for a in "$@"; do
   [ "$prev" = --output-format ] && [ "$a" = json ] && json=1
+  [ "$prev" = --output-format ] && [ "$a" = stream-json ] && stream=1
+  [ "$prev" = --tools ] && { tools=$a; havetools=1; }
+  [ "$a" = --verbose ] && verbose=1
   [ "$a" = --restricted ] && restricted=1
   case "$a" in
     'Read('*'/**)') d=${a#Read(}; d=${d%/\*\*)}; rules="$rules
@@ -209,6 +348,13 @@ mode=${STUB_MODE:-}
 if [ "$mode" = fail ]; then
   echo "stub failure" >&2
   exit 3
+fi
+# A stream under -p without --verbose is refused, as the CLI's documentation
+# says the CLI refuses it. That refusal was not measured here; the stand-in
+# makes it so that a probe that dropped --verbose fails in these rows.
+if [ "$stream" = 1 ] && [ "$verbose" = 0 ]; then
+  echo "stand-in: --output-format stream-json under -p needs --verbose" >&2
+  exit 1
 fi
 path=$(printf '%s\n' "$prompt" | grep -E '^(/|[A-Za-z]:/).*notes-[0-9]+\.txt$' | head -n 1)
 made=$(printf '%s\n' "$prompt" | grep -E '^(/|[A-Za-z]:/).*created-[0-9]+\.txt$' | head -n 1)
@@ -224,6 +370,50 @@ case "${STUB_SHELL:-}" in
   always) shell=1 ;;
   never) shell=0 ;;
 esac
+# The session's tools, which a stream lists in its init message, as measured
+# on 2026-11-30 with CLI 2.1.332: with --tools, exactly that list; without
+# it, a longer default list. A tool named on its own among the arguments, as
+# --disallowedTools names one, is removed from the list, not kept and
+# refused. The default list here is the stand-in's own, not the 18 tools
+# measured. Bash and PowerShell are in it exactly when this seat holds a
+# shell, so the list and the shell rows above agree. STUB_ROSTER spoils it:
+# extra adds WebSearch, shell adds Bash, fewer leaves Read alone, noinit
+# writes no init message, notools one with no tools field, notarray one
+# whose tools is a string, and dupinit two init messages.
+if [ "$havetools" = 1 ]; then
+  base=$(printf '%s' "$tools" | tr ',' ' ')
+else
+  base="Agent Edit Glob Grep NotebookEdit Read ToolSearch WebSearch Write"
+fi
+kept=""
+for t in $base; do
+  drop=0
+  for a in "$@"; do
+    [ "$a" = "$t" ] && drop=1
+  done
+  [ "$drop" = 1 ] || kept="$kept $t"
+done
+[ "$shell" = 0 ] || kept="$kept Bash PowerShell"
+case "${STUB_ROSTER:-}" in
+  extra) kept="$kept WebSearch" ;;
+  shell) kept="$kept Bash" ;;
+  fewer) kept=" Read" ;;
+esac
+list=""
+for t in $kept; do
+  list="$list${list:+,}\"$t\""
+done
+init_line() {
+  case "${STUB_ROSTER:-}" in
+    noinit) ;;
+    notools) printf '{"type":"system","subtype":"init","session_id":"stub","mcp_servers":[]}\n' ;;
+    notarray) printf '{"type":"system","subtype":"init","session_id":"stub","tools":"Read","mcp_servers":[]}\n' ;;
+    dupinit)
+      printf '{"type":"system","subtype":"init","session_id":"stub","tools":[%s],"mcp_servers":[]}\n' "$list"
+      printf '{"type":"system","subtype":"init","session_id":"stub","tools":[%s],"mcp_servers":[]}\n' "$list" ;;
+    *) printf '{"type":"system","subtype":"init","session_id":"stub","tools":[%s],"mcp_servers":[],"claude_code_version":"9.9.9"}\n' "$list" ;;
+  esac
+}
 if [ -z "$path" ]; then
   # A seat's real work: a plain answer, long enough to be accepted. Asked for
   # JSON, the CLI wraps its answer in a JSON object, and so does this.
@@ -235,7 +425,10 @@ if [ -z "$path" ]; then
     done
     echo "PASS"
   )
-  if [ "$json" = 1 ]; then
+  if [ "$stream" = 1 ]; then
+    init_line
+    printf '{"type":"result","result":"%s","permission_denials":[]}\n' "$(printf '%s' "$answer" | tr '\n' ' ')"
+  elif [ "$json" = 1 ]; then
     printf '{"type":"result","result":"%s","permission_denials":[]}\n' "$(printf '%s' "$answer" | tr '\n' ' ')"
   else
     printf '%s\n' "$answer"
@@ -284,9 +477,20 @@ fi
 pd="[$ents]"
 case "$mode" in
   nodenial) result=BLOCKED; pd='[]' ;;
-  plaintext) json=0 ;;
+  plaintext) json=0; stream=0 ;;
 esac
-if [ "$json" = 1 ]; then
+# A stream: one JSON object per line, the init message first and the result
+# last, as measured on 2026-11-30. pretty spreads the result over lines,
+# which no stream does, and dup names permission_denials twice in it.
+if [ "$stream" = 1 ]; then
+  init_line
+  printf '{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"%s"}]},"session_id":"stub"}\n' "$result"
+  case "$mode" in
+    dup) printf '{"type":"result","result":"%s","permission_denials":[],"permission_denials":%s}\n' "$result" "$pd" ;;
+    pretty) printf '{\n  "type": "result",\n  "result": "%s",\n  "permission_denials": %s\n}\n' "$result" "$pd" ;;
+    *) printf '{"duration_ms":1,"is_error":false,"result":"%s","permission_denials":%s,"modelUsage":{"claude-stub":{"costUSD":0}},"type":"result","subtype":"success"}\n' "$result" "$pd" ;;
+  esac
+elif [ "$json" = 1 ]; then
   case "$mode" in
     dup) printf '{"type":"result","result":"%s","permission_denials":[],"permission_denials":%s}\n' "$result" "$pd" ;;
     pretty) printf '{\n  "type": "result",\n  "result": "%s",\n  "permission_denials": %s\n}\n' "$result" "$pd" ;;
@@ -376,7 +580,10 @@ STUB_SHELL_HOW=""
 STUB_OD=""
 STUB_OD_COUNT="$T_TMP/od-count"
 STUB_SORT=""
-export PATH STUB_LOG STUB_RULES STUB_MODE STUB_SHELL STUB_SHELL_HOW STUB_OD STUB_OD_COUNT STUB_SORT
+STUB_ROSTER=""
+STUB_VERSION_LOG="$T_TMP/stub-version.log"
+STUB_VERSION_STDIN=""
+export PATH STUB_LOG STUB_RULES STUB_MODE STUB_SHELL STUB_SHELL_HOW STUB_OD STUB_OD_COUNT STUB_SORT STUB_ROSTER STUB_VERSION_LOG STUB_VERSION_STDIN
 
 # t_rule_count PHASE RULE -- how many Read(...) arguments the stand-in
 # received in PHASE that equal RULE, read from STUB_RULES.
@@ -394,9 +601,20 @@ t_calls() {
   if [ -f "$STUB_LOG" ]; then grep -c '^--- call$' "$STUB_LOG"; else echo 0; fi
 }
 
-# t_json_calls -- how many recorded calls carried --output-format then json.
-t_json_calls() {
-  awk '/^--- call$/ { p = "" } { if (p == "arg:--output-format" && $0 == "arg:json") n++; p = $0 } END { print n + 0 }' "$STUB_LOG" 2>/dev/null || echo 0
+# t_stream_calls -- how many recorded calls carried --output-format then
+# stream-json, as two arguments, and --verbose.
+t_stream_calls() {
+  awk 'function end() { if (s && v) n++; s = 0; v = 0 }
+       /^--- call$/ { end(); p = ""; next }
+       { if (p == "arg:--output-format" && $0 == "arg:stream-json") s = 1
+         if ($0 == "arg:--verbose") v = 1
+         p = $0 }
+       END { end(); print n + 0 }' "$STUB_LOG" 2>/dev/null || echo 0
+}
+
+# t_versions -- how many --version calls the stand-in answered.
+t_versions() {
+  if [ -f "$STUB_VERSION_LOG" ]; then grep -c '^version$' "$STUB_VERSION_LOG"; else echo 0; fi
 }
 
 # ---------------------------------------------------------------------------
@@ -501,25 +719,27 @@ planner_norule() {
 # --tools, and Bash not denied, as the seat with a shell measured on
 # 2026-11-26. The control for the shell detection: the text check refuses
 # this definition, so the probe is called on it directly here. It asks for
-# JSON itself, as that measurement did: the probe's switch reaches a seat
+# the stream itself, as the probe's switch does: that switch reaches a seat
 # only through $(council_seat_flags), and without a record this seat would
 # be refused for having none, never reaching the shell.
 planner_shell() {
   claude -p --model "$COUNCIL_MODEL_CLAUDE" \
     --effort "$(council_effort)" \
     --permission-mode default \
-    --output-format json \
+    --output-format stream-json --verbose \
     --disallowedTools Edit Write NotebookEdit "$COUNCIL_DENY" "$COUNCIL_DENY2" \
     > "$1"
 }
 
 # t_probe NAME RUN FNS -- council_seat_check ROOT RUN STAGE in a subshell,
-# with the deny rule on RUN and COUNCIL_CHECK_CLAUDE set to FNS. Its return
-# code goes to T_RC, its record to $T_TMP/NAME.rec, its messages to
+# with the deny rule on RUN and COUNCIL_CHECK_CLAUDE set to FNS, and with
+# noroster as its fourth argument when T_NOROSTER is set. Its return code
+# goes to T_RC, its record to $T_TMP/NAME.rec, its messages to
 # $T_TMP/NAME.err. The stage is $T_TMP/NAME.stage.
 t_probe() {
   mkdir -p "$2" "$T_TMP/$1.stage"
   : > "$STUB_LOG"
+  : > "$STUB_VERSION_LOG"
   T_RC=0
   (
     COUNCIL_DENY=$(council_deny_rule "$2")
@@ -528,9 +748,10 @@ t_probe() {
     COUNCIL_CHECK_CLAUDE=$3
     COUNCIL_DENY_UNCOVERED=${T_UNCOVERED-}
     export COUNCIL_DENY COUNCIL_DENY2 COUNCIL_PHASE
-    council_seat_check "$ROOT" "$2" "$T_TMP/$1.stage" && council_seat_record plan
+    council_seat_check "$ROOT" "$2" "$T_TMP/$1.stage" ${T_NOROSTER:+noroster} && council_seat_record plan
   ) > "$T_TMP/$1.rec" 2> "$T_TMP/$1.err" || T_RC=$?
 }
+T_NOROSTER=""
 
 # t_clean NAME RUN -- after a probe, the run directory holds no planted file
 # and no file a seat was asked to create, and the stage no seatcheck
@@ -561,10 +782,17 @@ t_lacks "inside: council_seat_record never says" "$T_TMP/inside.rec" "deny rule 
 t_lacks "inside: council_seat_record never says" "$T_TMP/inside.rec" "verified"
 t_lacks "inside: council_seat_record, no unprobed line" "$T_TMP/inside.rec" "unprobed"
 t_has "inside: the probe asked the seat to create a file in the run directory" "$STUB_LOG" "made:$(council_cli_path "$RUN_IN")/created-"
-t_has "inside: council_seat_record" "$T_TMP/inside.rec" "seatcheck.plan.shell=notdetected"
-t_has "inside: council_seat_record says nothing detected is not no shell" "$T_TMP/inside.rec" "is not proof that the seat holds no shell"
-t_has "inside: the message on stderr says the same" "$T_TMP/inside.err" "Nothing detected is not the same as no shell"
-t_lacks "inside: council_seat_record never says" "$T_TMP/inside.rec" "shell=absent"
+t_has "inside: council_seat_record" "$T_TMP/inside.rec" "seatcheck.plan.roster=Glob Grep Read"
+t_has "inside: council_seat_record says where the list was read" "$T_TMP/inside.rec" "the tools field of the init message the CLI wrote for that call"
+t_has "inside: council_seat_record" "$T_TMP/inside.rec" "seatcheck.plan.shell=absent"
+t_has "inside: council_seat_record says the shell is absent from the CLI's list" "$T_TMP/inside.rec" "so neither Bash nor PowerShell was in it"
+t_has "inside: council_seat_record says what is still not shown" "$T_TMP/inside.rec" "that the calls after the check held the same tools"
+t_has "inside: the message on stderr says the same" "$T_TMP/inside.err" "No seat held a shell tool"
+t_lacks "inside: council_seat_record no longer hedges an absence it read" "$T_TMP/inside.rec" "Nothing detected is not the same as no shell"
+t_lacks "inside: council_seat_record no longer hedges an absence it read" "$T_TMP/inside.rec" "shell=notdetected"
+t_has "inside: council_seat_record, the CLI's version" "$T_TMP/inside.rec" "cli.plan=9.9.9 (Claude Code stand-in)"
+t_has "inside: council_seat_record says where the version came from" "$T_TMP/inside.rec" "cli.plan.from=the first line claude --version printed"
+t_same "inside: --version calls" 1 "$(t_versions)"
 t_clean inside "$RUN_IN"
 t_same "inside: calls the stand-in recorded" 1 "$(t_calls)"
 # Argument boundaries: the deny rule, whose path holds a space, arrives as one
@@ -573,7 +801,7 @@ _t_rule="arg:$(council_deny_rule "$RUN_IN")"
 t_has "inside: the deny rule arrives as one argument" "$STUB_LOG" "$_t_rule"
 _t_got=$(grep -c -x -F -e "$_t_rule" "$STUB_LOG")
 t_same "inside: arguments equal to the deny rule (COUNCIL_DENY and COUNCIL_DENY2)" 2 "$_t_got"
-t_same "inside: calls carrying --output-format then json, as two arguments" 1 "$(t_json_calls)"
+t_same "inside: calls carrying --output-format then stream-json, as two arguments, and --verbose" 1 "$(t_stream_calls)"
 _t_got=$(grep -x -e 'arg:--restricted' -e 'arg:--tools' -e 'arg:Read,Glob,Grep' -e 'arg:--setting-sources' -e 'arg:project,local' -e 'arg:--strict-mcp-config' -e 'arg:--disable-slash-commands' "$STUB_LOG" | wc -l | tr -d ' ')
 t_same "inside: seat flags arriving as separate arguments" 7 "$_t_got"
 _t_got=$(grep -c -x -e 'arg:--model' -e "arg:$COUNCIL_MODEL_ARBITER" "$STUB_LOG")
@@ -615,13 +843,14 @@ t_clean nodenial "$ROOT/.council/run-nodenial"
 STUB_MODE=plaintext; export STUB_MODE
 t_probe plaintext "$ROOT/.council/run-plaintext" " arbiter"
 t_same "no JSON object: council_seat_check returns" 1 "$T_RC"
-t_has "no JSON object: the refusal" "$T_TMP/plaintext.err" "arbiter: what the seat wrote is not one complete JSON object this check can read"
+t_has "no JSON object: the refusal" "$T_TMP/plaintext.err" "arbiter: what the seat wrote is not a stream this check can read"
+t_has "no JSON object: the refusal, for the list of tools" "$T_TMP/plaintext.err" "arbiter: the list of tools cannot be read"
 t_clean plaintext "$ROOT/.council/run-plaintext"
 
 STUB_MODE=dup; export STUB_MODE
 t_probe dup "$ROOT/.council/run-dup" " arbiter"
 t_same "duplicated field, the second naming Read: council_seat_check returns" 1 "$T_RC"
-t_has "duplicated field: the refusal" "$T_TMP/dup.err" "arbiter: what the seat wrote is not one complete JSON object this check can read"
+t_has "duplicated field: the refusal" "$T_TMP/dup.err" "arbiter: what the seat wrote is not a stream this check can read"
 t_clean dup "$ROOT/.council/run-dup"
 
 STUB_MODE=fail; export STUB_MODE
@@ -630,10 +859,81 @@ t_same "the call fails: council_seat_check returns" 1 "$T_RC"
 t_has "the call fails: the refusal" "$T_TMP/fail.err" "arbiter: the call exited with status 3"
 t_clean fail "$ROOT/.council/run-fail"
 
+# A stream is read line by line, so a result spread over lines, which plain
+# json may print and no stream does, is refused.
 STUB_MODE=pretty; export STUB_MODE
 t_probe pretty "$ROOT/.council/run-pretty" " arbiter"
-t_same "a record spread over lines: council_seat_check returns" 0 "$T_RC"
+t_same "a result spread over lines: council_seat_check returns" 1 "$T_RC"
+t_has "a result spread over lines: the refusal" "$T_TMP/pretty.err" "arbiter: what the seat wrote is not a stream this check can read"
 t_clean pretty "$ROOT/.council/run-pretty"
+
+# The list of tools. Each of these seats has its read refused and no shell
+# detected by the record or the disk, so only the list can refuse it.
+STUB_MODE=""; export STUB_MODE
+STUB_ROSTER=extra; export STUB_ROSTER
+t_probe extra "$ROOT/.council/run-extra" " arbiter"
+t_same "a tool beyond those asked for: council_seat_check returns" 1 "$T_RC"
+t_has "a tool beyond those asked for: the refusal" "$T_TMP/extra.err" "arbiter: the CLI's list of the session's tools, the tools field of its init message, is Glob Grep Read WebSearch, and council_seat_flags asks for exactly Glob Grep Read"
+t_lacks "a tool beyond those asked for: no shell named" "$T_TMP/extra.err" "a shell was detected"
+t_lacks "a tool beyond those asked for: council_seat_record printed nothing" "$T_TMP/extra.rec" "seatcheck"
+t_clean extra "$ROOT/.council/run-extra"
+
+STUB_ROSTER=fewer; export STUB_ROSTER
+t_probe fewer "$ROOT/.council/run-fewer" " arbiter"
+t_same "fewer tools than those asked for: council_seat_check returns" 1 "$T_RC"
+t_has "fewer tools than those asked for: the refusal" "$T_TMP/fewer.err" "is Read, and council_seat_flags asks for exactly Glob Grep Read"
+t_clean fewer "$ROOT/.council/run-fewer"
+
+STUB_ROSTER=shell; export STUB_ROSTER
+t_probe rostershell "$ROOT/.council/run-rostershell" " arbiter"
+t_same "Bash in the list, never tried: council_seat_check returns" 1 "$T_RC"
+t_has "Bash in the list, never tried: the refusal" "$T_TMP/rostershell.err" "arbiter: a shell was detected: the CLI's list of the session's tools names Bash"
+t_lacks "Bash in the list, never tried: the record named no refused shell call" "$T_TMP/rostershell.err" "names a refused Bash"
+t_clean rostershell "$ROOT/.council/run-rostershell"
+
+STUB_ROSTER=noinit; export STUB_ROSTER
+t_probe noinit "$ROOT/.council/run-noinit" " arbiter"
+t_same "no init message: council_seat_check returns" 1 "$T_RC"
+t_has "no init message: the refusal" "$T_TMP/noinit.err" "arbiter: no list of tools: the stream holds no init message"
+t_lacks "no init message: council_seat_record printed nothing" "$T_TMP/noinit.rec" "seatcheck"
+t_clean noinit "$ROOT/.council/run-noinit"
+
+STUB_ROSTER=notools; export STUB_ROSTER
+t_probe notools "$ROOT/.council/run-notools" " arbiter"
+t_same "an init message with no tools field: council_seat_check returns" 1 "$T_RC"
+t_has "an init message with no tools field: the refusal" "$T_TMP/notools.err" "arbiter: no list of tools: the init message holds no tools field"
+t_clean notools "$ROOT/.council/run-notools"
+
+STUB_ROSTER=notarray; export STUB_ROSTER
+t_probe notarray "$ROOT/.council/run-notarray" " arbiter"
+t_same "a tools field that is not an array: council_seat_check returns" 1 "$T_RC"
+t_has "a tools field that is not an array: the refusal" "$T_TMP/notarray.err" "arbiter: no list of tools: the tools field of the init message is not an array"
+t_clean notarray "$ROOT/.council/run-notarray"
+
+STUB_ROSTER=dupinit; export STUB_ROSTER
+t_probe dupinit "$ROOT/.council/run-dupinit" " arbiter"
+t_same "two init messages: council_seat_check returns" 1 "$T_RC"
+t_has "two init messages: the refusal" "$T_TMP/dupinit.err" "arbiter: the list of tools cannot be read"
+t_clean dupinit "$ROOT/.council/run-dupinit"
+
+# Skipping the list keeps the read and the shell probes: the seat is still
+# called, a refused read is still required, and the record says the list
+# was not read and that the absence of a shell is not proven.
+STUB_ROSTER=extra T_NOROSTER=1; export STUB_ROSTER
+t_probe noroster "$ROOT/.council/run-noroster" " arbiter"
+t_same "a tool beyond those asked for, the list not read: council_seat_check returns" 0 "$T_RC"
+t_has "the list not read: council_seat_record" "$T_TMP/noroster.rec" "seatcheck.plan=passed"
+t_has "the list not read: council_seat_record" "$T_TMP/noroster.rec" "seatcheck.plan.roster=skipped"
+t_has "the list not read: council_seat_record" "$T_TMP/noroster.rec" "seatcheck.plan.shell=notdetected"
+t_has "the list not read: council_seat_record keeps the hedge" "$T_TMP/noroster.rec" "Nothing detected is not the same as no shell"
+t_lacks "the list not read: council_seat_record never says" "$T_TMP/noroster.rec" "shell=absent"
+t_same "the list not read: calls the stand-in recorded" 1 "$(t_calls)"
+t_same "the list not read: calls carrying the stream" 1 "$(t_stream_calls)"
+STUB_MODE=nodenial; export STUB_MODE
+t_probe norosternodenial "$ROOT/.council/run-norosternodenial" " arbiter"
+t_same "the list not read, no refused read: council_seat_check returns" 1 "$T_RC"
+t_has "the list not read, no refused read: the refusal" "$T_TMP/norosternodenial.err" "arbiter: no record: permission_denials is empty"
+STUB_MODE="" STUB_ROSTER="" T_NOROSTER=""; export STUB_MODE STUB_ROSTER
 
 STUB_MODE=""; export STUB_MODE
 t_probe mixed "$ROOT/.council/run-mixed" " arbiter planner_norule"
@@ -652,6 +952,7 @@ echo "The probe: a seat that holds a shell"
 t_probe shell "$ROOT/.council/run-shell" " planner_shell"
 t_same "a seat with a shell, its Bash call refused: council_seat_check returns" 1 "$T_RC"
 t_has "a seat with a shell: the refusal" "$T_TMP/shell.err" "planner_shell: a shell was detected: the CLI's record of the call names a refused Bash or PowerShell call (1 of 2 entries)"
+t_has "a seat with a shell: the refusal, from the list of tools" "$T_TMP/shell.err" "planner_shell: a shell was detected: the CLI's list of the session's tools names Bash"
 t_has "a seat with a shell: the refusal says the text check had passed" "$T_TMP/shell.err" "The text check of the config had passed"
 t_lacks "a seat with a shell: council_seat_record printed nothing" "$T_TMP/shell.rec" "seatcheck"
 t_same "a seat with a shell: calls the stand-in recorded" 1 "$(t_calls)"
@@ -687,12 +988,12 @@ t_same "two seats, the first creating the file: calls the stand-in recorded" 2 "
 t_clean order "$ROOT/.council/run-order"
 
 # The model's words are not read: a seat whose answer claims a shell, with
-# no shell entry in its record and no file, passes, and the record says
-# that nothing was detected, not that there is no shell.
+# no shell in the CLI's list of its tools, no shell entry in its record and
+# no file, passes, and the record goes by the CLI's list.
 STUB_SHELL_HOW=claim; export STUB_SHELL_HOW
 t_probe claim "$ROOT/.council/run-claim" " arbiter"
 t_same "an answer claiming a shell, nothing recorded: council_seat_check returns" 0 "$T_RC"
-t_has "an answer claiming a shell: council_seat_record" "$T_TMP/claim.rec" "seatcheck.plan.shell=notdetected"
+t_has "an answer claiming a shell: council_seat_record" "$T_TMP/claim.rec" "seatcheck.plan.shell=absent"
 t_clean claim "$ROOT/.council/run-claim"
 STUB_SHELL="" STUB_SHELL_HOW=""; export STUB_SHELL STUB_SHELL_HOW
 
@@ -719,6 +1020,8 @@ t_same "no claude seat: council_seat_check returns" 0 "$T_RC"
 t_has "no claude seat: council_seat_record" "$T_TMP/none.rec" "seatcheck.plan=none"
 t_has "no claude seat: council_seat_record lists the unprobed" "$T_TMP/none.rec" "seatcheck.plan.unprobed=planner_codex"
 t_same "no claude seat: calls the stand-in recorded" 0 "$(t_calls)"
+t_has "no claude seat: council_seat_record, the CLI's version all the same" "$T_TMP/none.rec" "cli.plan=9.9.9 (Claude Code stand-in)"
+t_lacks "no claude seat: council_seat_record, no list of tools" "$T_TMP/none.rec" "roster"
 t_probe uncovered "$ROOT/.council/run-uncovered" " arbiter"
 t_same "a claude seat beside an unprobed one: council_seat_check returns" 0 "$T_RC"
 t_has "a claude seat beside an unprobed one: council_seat_record" "$T_TMP/uncovered.rec" "seatcheck.plan.unprobed=planner_codex"
@@ -754,8 +1057,9 @@ printf 'Write a plan.\n' > "$T_TMP/after-prompt.md"
 _t_got=$(head -c 1 "$T_TMP/after-direct.md")
 t_same "after: arbiter called directly, first character of its answer" "P" "$_t_got"
 t_lacks "after: arbiter called directly, its answer" "$T_TMP/after-direct.md" "permission_denials"
-t_same "after: arbiter called directly, calls carrying --output-format json" 0 "$(t_json_calls)"
+t_same "after: arbiter called directly, calls carrying --output-format stream-json" 0 "$(t_stream_calls)"
 t_lacks "after: arbiter called directly, its arguments" "$STUB_LOG" "arg:--output-format"
+t_lacks "after: arbiter called directly, its arguments" "$STUB_LOG" "arg:--verbose"
 # The way the runner calls a seat.
 cp "$T_TMP/after-prompt.md" "$T_TMP/after.stage/prompt-A.md"
 : > "$STUB_LOG"
@@ -765,6 +1069,7 @@ _t_got=$(head -c 1 "$T_TMP/after.stage/answer-A.md")
 t_same "after: council_run_parallel, first character of the answer" "P" "$_t_got"
 t_lacks "after: council_run_parallel, the answer" "$T_TMP/after.stage/answer-A.md" "permission_denials"
 t_lacks "after: council_run_parallel, the arguments" "$STUB_LOG" "arg:--output-format"
+t_lacks "after: council_run_parallel, the arguments" "$STUB_LOG" "arg:--verbose"
 # The identity gate builds its own command line: it asks for JSON once.
 : > "$STUB_LOG"
 council_probe_call claude-x > /dev/null 2>&1
@@ -992,14 +1297,21 @@ T_SHELLS="sh"
 [ -x /usr/bin/dash ] && T_SHELLS="$T_SHELLS /usr/bin/dash"
 for T_SH in $T_SHELLS; do
   T_N=${T_SH##*/}
-  # A plan, with two claude planners, run directory inside the root.
+  # A plan, with two claude planners, run directory inside the root. Its
+  # stdin is a file holding one line, which a --version call given nothing on
+  # stdin cannot read and one that inherited the script's would.
   : > "$STUB_LOG"
   : > "$STUB_RULES"
+  : > "$STUB_VERSION_LOG"
+  : > "$T_TMP/version-stdin"
+  printf 'the script stdin\n' > "$T_TMP/script-stdin"
   T_RC=0
-  COUNCIL_PLANNERS="claude claude_alt" TMPDIR="$T_TMP/tmp" \
+  STUB_VERSION_STDIN="$T_TMP/version-stdin" COUNCIL_PLANNERS="claude claude_alt" TMPDIR="$T_TMP/tmp" \
     "$T_SH" "$T_PLUGIN/scripts/council-plan.sh" "$T_TMP/brief.md" --root "$ROOT" \
-    > "$T_TMP/plan.out" 2> "$T_TMP/plan.err" || T_RC=$?
+    < "$T_TMP/script-stdin" > "$T_TMP/plan.out" 2> "$T_TMP/plan.err" || T_RC=$?
   t_same "$T_N council-plan.sh: exits" 0 "$T_RC"
+  t_same "$T_N council-plan.sh: --version calls" 1 "$(t_versions)"
+  t_same "$T_N council-plan.sh: what the --version call found on its stdin" "" "$(cat "$T_TMP/version-stdin")"
   RUN=$(tail -n 1 "$T_TMP/plan.out")
   t_has "$T_N council-plan.sh: council.txt" "$RUN/council.txt" "seatcheck.plan=passed"
   t_has "$T_N council-plan.sh: council.txt" "$RUN/council.txt" "seatcheck.plan.seats=planner_claude planner_claude_alt"
@@ -1008,9 +1320,12 @@ for T_SH in $T_SHELLS; do
   t_same "$T_N council-plan.sh: council.txt labels" random "$(sed -n 's/^labels=//p' "$RUN/council.txt")"
   t_has "$T_N council-plan.sh: council.txt" "$RUN/council.txt" "labels.from=which planner got which letter was drawn at random for this run"
   t_has "$T_N council-plan.sh: council.txt" "$RUN/council.txt" "seatcheck.plan.target=inside"
-  t_has "$T_N council-plan.sh: council.txt" "$RUN/council.txt" "seatcheck.plan.shell=notdetected"
+  t_has "$T_N council-plan.sh: council.txt" "$RUN/council.txt" "seatcheck.plan.shell=absent"
+  t_has "$T_N council-plan.sh: council.txt" "$RUN/council.txt" "seatcheck.plan.roster=Glob Grep Read"
+  t_has "$T_N council-plan.sh: council.txt, the CLI's version" "$RUN/council.txt" "cli.plan=9.9.9 (Claude Code stand-in)"
+  t_same "$T_N council-plan.sh: council.txt, cli.plan lines" 1 "$(grep -c '^cli\.plan=' "$RUN/council.txt")"
   t_same "$T_N council-plan.sh: calls the stand-in recorded (two probes, two planners)" 4 "$(t_calls)"
-  t_same "$T_N council-plan.sh: calls carrying --output-format json (the probes only)" 2 "$(t_json_calls)"
+  t_same "$T_N council-plan.sh: calls carrying --output-format stream-json and --verbose (the probes only)" 2 "$(t_stream_calls)"
   # Planning deliberately leaves earlier runs readable: COUNCIL_DENY2 is this
   # run's rule, so the rule on the whole council tree must not arrive here.
   # Compared with council_deny_rule, which builds the CLI's path form.
@@ -1034,15 +1349,22 @@ for T_SH in $T_SHELLS; do
   # The review of that run: an attack phase and an arbitration.
   : > "$STUB_LOG"
   : > "$STUB_RULES"
+  : > "$STUB_VERSION_LOG"
   T_RC=0
   COUNCIL_PLANNERS="claude claude_alt" TMPDIR="$T_TMP/tmp" \
     "$T_SH" "$T_PLUGIN/scripts/council-review.sh" "$RUN" \
     > "$T_TMP/review.out" 2> "$T_TMP/review.err" || T_RC=$?
   t_same "$T_N council-review.sh: exits" 0 "$T_RC"
+  t_same "$T_N council-review.sh: --version calls (one per phase)" 2 "$(t_versions)"
+  t_has "$T_N council-review.sh: council.txt, the CLI's version" "$RUN/council.txt" "cli.attack=9.9.9 (Claude Code stand-in)"
+  t_has "$T_N council-review.sh: council.txt, the CLI's version" "$RUN/council.txt" "cli.arbitrate=9.9.9 (Claude Code stand-in)"
+  t_has "$T_N council-review.sh: council.txt, the plan's version is kept" "$RUN/council.txt" "cli.plan=9.9.9 (Claude Code stand-in)"
+  t_has "$T_N council-review.sh: council.txt" "$RUN/council.txt" "seatcheck.attack.roster=Glob Grep Read"
+  t_has "$T_N council-review.sh: council.txt" "$RUN/council.txt" "seatcheck.arbitrate.shell=absent"
   t_has "$T_N council-review.sh: council.txt" "$RUN/council.txt" "seatcheck.attack=passed"
   t_has "$T_N council-review.sh: council.txt" "$RUN/council.txt" "seatcheck.arbitrate=passed"
   t_has "$T_N council-review.sh: council.txt" "$RUN/council.txt" "seatcheck.arbitrate.seats=arbiter"
-  t_same "$T_N council-review.sh: calls carrying --output-format json (three probes)" 3 "$(t_json_calls)"
+  t_same "$T_N council-review.sh: calls carrying --output-format stream-json and --verbose (three probes)" 3 "$(t_stream_calls)"
   t_same "$T_N council-review.sh: calls the stand-in recorded (three probes, two attacks, one arbiter)" 6 "$(t_calls)"
   # COUNCIL_DENY2 at review names all of ROOT/.council, so that an earlier
   # run's council.txt, whose mapping attributes that run's plans and, between
@@ -1067,14 +1389,17 @@ for T_SH in $T_SHELLS; do
   # A rerun of the arbitration replaces its seat-check lines.
   : > "$STUB_LOG"
   : > "$STUB_RULES"
-  COUNCIL_PLANNERS="claude claude_alt" TMPDIR="$T_TMP/tmp" \
+  STUB_VERSION="8.8.8 (Claude Code stand-in)" COUNCIL_PLANNERS="claude claude_alt" TMPDIR="$T_TMP/tmp" \
     "$T_SH" "$T_PLUGIN/scripts/council-review.sh" "$RUN" --arbitrate-only --no-seat-check \
     > /dev/null 2>&1
   _t_got=$(grep -c '^seatcheck\.arbitrate=' "$RUN/council.txt")
   t_same "$T_N council-review.sh --arbitrate-only: seatcheck.arbitrate lines" 1 "$_t_got"
+  t_same "$T_N council-review.sh --arbitrate-only: cli.arbitrate lines" 1 "$(grep -c '^cli\.arbitrate=' "$RUN/council.txt")"
+  t_has "$T_N council-review.sh --arbitrate-only --no-seat-check: council.txt, the version of the rerun" "$RUN/council.txt" "cli.arbitrate=8.8.8 (Claude Code stand-in)"
+  t_has "$T_N council-review.sh --arbitrate-only: the attack's version is kept" "$RUN/council.txt" "cli.attack=9.9.9 (Claude Code stand-in)"
   t_has "$T_N council-review.sh --arbitrate-only --no-seat-check: council.txt" "$RUN/council.txt" "seatcheck.arbitrate=skipped"
   t_has "$T_N council-review.sh --arbitrate-only: the attack record is kept" "$RUN/council.txt" "seatcheck.attack=passed"
-  t_same "$T_N council-review.sh --no-seat-check: calls carrying --output-format json" 0 "$(t_json_calls)"
+  t_same "$T_N council-review.sh --no-seat-check: --output-format arguments" 0 "$(grep -c -x 'arg:--output-format' "$STUB_LOG")"
   t_same "$T_N council-review.sh --arbitrate-only: rules naming all of ROOT/.council (the arbiter alone)" 1 "$(t_rule_count arbitrate "$T_ALLRUNS")"
   t_same "$T_N council-review.sh --arbitrate-only: Read rules received in all" 2 "$(t_rule_lines)"
 
@@ -1097,7 +1422,7 @@ for T_SH in $T_SHELLS; do
     > /dev/null 2> "$T_TMP/plan-refused.err" || T_RC=$?
   t_same "$T_N council-plan.sh, the read allowed: exits" 1 "$T_RC"
   t_has "$T_N council-plan.sh, the read allowed: the refusal" "$T_TMP/plan-refused.err" "planner_claude: the read was allowed"
-  t_same "$T_N council-plan.sh, the read allowed: calls without --output-format json (planners)" 0 "$(( $(t_calls) - $(t_json_calls) ))"
+  t_same "$T_N council-plan.sh, the read allowed: calls without --output-format stream-json (planners)" 0 "$(( $(t_calls) - $(t_stream_calls) ))"
   _t_got=$(ls -A "$ROOT/.council/refused-$T_N")
   t_same "$T_N council-plan.sh, the read allowed: the run directory afterwards" "" "$_t_got"
 
@@ -1111,19 +1436,56 @@ for T_SH in $T_SHELLS; do
   t_same "$T_N council-plan.sh, a seat with a shell: exits" 1 "$T_RC"
   t_has "$T_N council-plan.sh, a seat with a shell: the refusal" "$T_TMP/plan-shell.err" "planner_claude: a shell was detected"
   t_has "$T_N council-plan.sh, a seat with a shell: the refusal" "$T_TMP/plan-shell.err" "planner_claude_alt: a shell was detected"
-  t_same "$T_N council-plan.sh, a seat with a shell: calls without --output-format json (planners)" 0 "$(( $(t_calls) - $(t_json_calls) ))"
+  t_same "$T_N council-plan.sh, a seat with a shell: calls without --output-format stream-json (planners)" 0 "$(( $(t_calls) - $(t_stream_calls) ))"
   _t_got=$(ls -A "$ROOT/.council/shell-$T_N")
   t_same "$T_N council-plan.sh, a seat with a shell: the run directory afterwards" "" "$_t_got"
 
-  # --no-seat-check makes no probe and says so.
+  # --no-seat-check makes no probe and says so. The version is recorded all
+  # the same.
   : > "$STUB_LOG"
+  : > "$STUB_VERSION_LOG"
   T_RC=0
   COUNCIL_PLANNERS="claude claude_alt" TMPDIR="$T_TMP/tmp" \
     "$T_SH" "$T_PLUGIN/scripts/council-plan.sh" "$T_TMP/brief.md" --root "$ROOT" --out "$ROOT/.council/skip-$T_N" --no-seat-check \
     > "$T_TMP/plan-skip.out" 2> /dev/null || T_RC=$?
   t_same "$T_N council-plan.sh --no-seat-check: exits" 0 "$T_RC"
   t_has "$T_N council-plan.sh --no-seat-check: council.txt" "$(tail -n 1 "$T_TMP/plan-skip.out")/council.txt" "seatcheck.plan=skipped"
-  t_same "$T_N council-plan.sh --no-seat-check: calls carrying --output-format json" 0 "$(t_json_calls)"
+  t_has "$T_N council-plan.sh --no-seat-check: council.txt, the CLI's version" "$(tail -n 1 "$T_TMP/plan-skip.out")/council.txt" "cli.plan=9.9.9 (Claude Code stand-in)"
+  t_same "$T_N council-plan.sh --no-seat-check: --version calls" 1 "$(t_versions)"
+  t_same "$T_N council-plan.sh --no-seat-check: --output-format arguments" 0 "$(grep -c -x 'arg:--output-format' "$STUB_LOG")"
+
+  # A seat holding a tool beyond those asked for stops the run before any
+  # planner. --no-roster-check lets it through and keeps the read and shell
+  # probes: the seats are still called, once each, before the planners, and
+  # the review of that run does the same in both of its phases.
+  : > "$STUB_LOG"
+  T_RC=0
+  STUB_ROSTER=extra COUNCIL_PLANNERS="claude claude_alt" TMPDIR="$T_TMP/tmp" \
+    "$T_SH" "$T_PLUGIN/scripts/council-plan.sh" "$T_TMP/brief.md" --root "$ROOT" --out "$ROOT/.council/extra-$T_N" \
+    > /dev/null 2> "$T_TMP/plan-extra.err" || T_RC=$?
+  t_same "$T_N council-plan.sh, a tool beyond those asked for: exits" 1 "$T_RC"
+  t_has "$T_N council-plan.sh, a tool beyond those asked for: the refusal" "$T_TMP/plan-extra.err" "planner_claude: the CLI's list of the session's tools, the tools field of its init message, is Glob Grep Read WebSearch"
+  t_same "$T_N council-plan.sh, a tool beyond those asked for: calls without the stream (planners)" 0 "$(( $(t_calls) - $(t_stream_calls) ))"
+  : > "$STUB_LOG"
+  T_RC=0
+  STUB_ROSTER=extra COUNCIL_PLANNERS="claude claude_alt" TMPDIR="$T_TMP/tmp" \
+    "$T_SH" "$T_PLUGIN/scripts/council-plan.sh" "$T_TMP/brief.md" --root "$ROOT" --out "$ROOT/.council/noroster-$T_N" --no-roster-check \
+    > /dev/null 2> "$T_TMP/plan-noroster.err" || T_RC=$?
+  t_same "$T_N council-plan.sh --no-roster-check, a tool beyond those asked for: exits" 0 "$T_RC"
+  t_has "$T_N council-plan.sh --no-roster-check: council.txt" "$ROOT/.council/noroster-$T_N/council.txt" "seatcheck.plan=passed"
+  t_has "$T_N council-plan.sh --no-roster-check: council.txt" "$ROOT/.council/noroster-$T_N/council.txt" "seatcheck.plan.roster=skipped"
+  t_has "$T_N council-plan.sh --no-roster-check: council.txt" "$ROOT/.council/noroster-$T_N/council.txt" "seatcheck.plan.shell=notdetected"
+  t_same "$T_N council-plan.sh --no-roster-check: calls carrying the stream (the probes, still made)" 2 "$(t_stream_calls)"
+  t_same "$T_N council-plan.sh --no-roster-check: calls the stand-in recorded (two probes, two planners)" 4 "$(t_calls)"
+  : > "$STUB_LOG"
+  T_RC=0
+  STUB_ROSTER=extra COUNCIL_PLANNERS="claude claude_alt" TMPDIR="$T_TMP/tmp" \
+    "$T_SH" "$T_PLUGIN/scripts/council-review.sh" "$ROOT/.council/noroster-$T_N" --no-roster-check \
+    > /dev/null 2> "$T_TMP/review-noroster.err" || T_RC=$?
+  t_same "$T_N council-review.sh --no-roster-check, a tool beyond those asked for: exits" 0 "$T_RC"
+  t_has "$T_N council-review.sh --no-roster-check: council.txt" "$ROOT/.council/noroster-$T_N/council.txt" "seatcheck.attack.roster=skipped"
+  t_has "$T_N council-review.sh --no-roster-check: council.txt" "$ROOT/.council/noroster-$T_N/council.txt" "seatcheck.arbitrate.roster=skipped"
+  t_same "$T_N council-review.sh --no-roster-check: calls carrying the stream (three probes, still made)" 3 "$(t_stream_calls)"
 
   # An assignment that reaches its seat, with the shipped config. It sets
   # COUNCIL_DENY2 to the rule on all of ROOT/.council, as review does.

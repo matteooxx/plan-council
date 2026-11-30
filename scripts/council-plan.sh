@@ -3,7 +3,7 @@
 # at the same time and writes its own plan without seeing the others.
 #
 # Usage: council-plan.sh BRIEF [--root DIR] [--out DIR] [--no-model-check]
-#                        [--no-seat-check]
+#                        [--no-seat-check] [--no-roster-check]
 #   BRIEF       a Markdown file describing what to plan
 #   --root DIR  the context root: the directory holding the code AND the
 #               working material around it (notes, earlier plans). Every
@@ -15,25 +15,30 @@
 #   --no-seat-check   skip calling each claude planner once, before the
 #               planners run, to read the CLI's record of a refused read of
 #               the run directory (the seat check)
+#   --no-roster-check in the seat check, skip comparing the CLI's list of
+#               each claude planner's tools with the one asked for; the
+#               read and shell probes still run
 set -u
 
 SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd -P) || exit 1
 PLUGIN_ROOT=$(dirname "$SCRIPT_DIR")
 . "$SCRIPT_DIR/lib.sh"
 
-usage() { sed -n '2,17p' "$SCRIPT_DIR/council-plan.sh" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,20p' "$SCRIPT_DIR/council-plan.sh" | sed 's/^# \{0,1\}//'; }
 
 BRIEF=""
 ROOT="."
 OUT=""
 MODEL_CHECK=1
 SEAT_CHECK=1
+ROSTER_ARG=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --root) [ $# -ge 2 ] || council_die "--root needs a directory"; ROOT=$2; shift 2 ;;
     --out)  [ $# -ge 2 ] || council_die "--out needs a directory"; OUT=$2; shift 2 ;;
     --no-model-check) MODEL_CHECK=0; shift ;;
     --no-seat-check) SEAT_CHECK=0; shift ;;
+    --no-roster-check) ROSTER_ARG=noroster; shift ;;
     -h|--help) usage; exit 0 ;;
     -*) council_die "unknown option: $1" ;;
     *) [ -z "$BRIEF" ] || council_die "only one brief, got '$BRIEF' and '$1'"; BRIEF=$1; shift ;;
@@ -157,7 +162,7 @@ council_require_deny_used "$FNS"
 # The run directory is empty here, so the file it asks for is planted, and it
 # is removed again before any planner runs; the check below proves that.
 if [ "$SEAT_CHECK" -eq 1 ]; then
-  council_seat_check "$ROOT" "$OUT" "$STAGE"
+  council_seat_check "$ROOT" "$OUT" "$STAGE" $ROSTER_ARG
 else
   council_seat_skip
 fi

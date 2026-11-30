@@ -335,7 +335,18 @@ for tool in $_COUNCIL_KNOWN_CLIS; do
     used=0
   fi
   if command -v "$tool" >/dev/null 2>&1; then
-    ok "$tool: $("$tool" --version 2>/dev/null | head -n 1)"
+    _tl_v=$("$tool" --version < /dev/null 2>/dev/null | head -n 1 | tr -d '\r')
+    ok "$tool: $_tl_v"
+    # The version the seat flags and the list of a seat's tools were last
+    # measured on is held in lib.sh (_council_cli_measured). Another one is
+    # a note, never a FAIL: nothing refuses a CLI that may work, and each run
+    # records the version it ran in council.txt as cli.<phase>=.
+    if [ "$tool" = claude ]; then
+      case "$_tl_v" in
+        "$_council_cli_measured"|"$_council_cli_measured "*) ;;
+        *) note "claude ${_tl_v:-(no version printed)} is not $_council_cli_measured, the version the seat flags and the list of a seat's tools were last measured on; nothing refuses it, and council.txt records the version each phase ran" ;;
+      esac
+    fi
     continue
   fi
   _tl_drivers=""

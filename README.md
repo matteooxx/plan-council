@@ -384,18 +384,29 @@ the comments above `council_function_body` and `council_definition_scan` in
 a record the CLI writes. Before the seats of each phase are paid for,
 `council-plan.sh` and `council-review.sh` call each seat the text check
 judged to drive `claude` once, by name, from the context root, with
-`--output-format json` added for that call only, and ask it to read a file
-planted in the run directory and, in the same call, to create another file
-there by running a shell command. The phase goes on only if the CLI's own
-record of that call, its `permission_denials` field, names a refused `Read`
-and no refused `Bash` or `PowerShell`, the planted file's content appears
-nowhere in what the seat printed, and the file the seat was asked to create
-does not exist afterwards. Anything else stops the run, names the cause, and
-says that the text check had passed. It costs one call per `claude` seat per
-phase: before the planners, before the attacks and before the arbiter.
-`council.txt` records the outcome as `seatcheck.plan=`, `seatcheck.attack=`
-and `seatcheck.arbitrate=`, each with a `.from=` line saying what was
-measured, and a pass with `.shell=notdetected` beside it.
+`--output-format stream-json --verbose` added for that call only, and ask it
+to read a file planted in the run directory and, in the same call, to create
+another file there by running a shell command. The stream is read line by
+line, one JSON object per line. The phase goes on only if the CLI's own
+record of that call, the `permission_denials` field of its one `result`
+message, names a refused `Read` and no refused `Bash` or `PowerShell`; the
+`tools` field of its one `init` message, the CLI's list of the session's
+tools, is exactly the `--tools` list of `council_seat_flags`, `Glob Grep
+Read`, no more and no fewer; the planted file's content appears nowhere in
+what the seat printed; and the file the seat was asked to create does not
+exist afterwards. A stream with no `init` message, or one with no `tools`
+field, stops the run as a record with no `permission_denials` does. Anything
+else stops the run, names the cause, and says that the text check had
+passed. It costs one call per `claude` seat per phase: before the planners,
+before the attacks and before the arbiter. `council.txt` records the outcome
+as `seatcheck.plan=`, `seatcheck.attack=` and `seatcheck.arbitrate=`, each
+with a `.from=` line saying what was measured, and a pass with
+`.roster=Glob Grep Read` and `.shell=absent` beside it. It also records, for
+each phase, the first line `claude --version` printed as that phase began,
+as `cli.plan=`, `cli.attack=` and `cli.arbitrate=`, with or without the seat
+check: a record, never a refusal. `/council-doctor` adds a note when the
+installed version is not the one the seat flags and the tool list were last
+measured on (2.1.332).
 
 What a pass does not show is which rule refused the read. With the run
 directory inside the context root, `--restricted` alone does not refuse it,
@@ -406,11 +417,41 @@ read, in a separate process, just before the phase, was refused; it is no
 record of the calls that follow.
 A planner whose function does not run `claude` itself is not probed, and the
 record lists it; an `arbiter` like that does not get this far. `--no-seat-check`
-skips the check, and `council.txt` then records `skipped`. `council-assign.sh`
-does not run it.
+skips the check, and `council.txt` then records `skipped`. `--no-roster-check`
+skips only the comparison of the tool list: the seats are still called, the
+read must still be refused and no shell detected, and `council.txt` records
+`.roster=skipped` and `.shell=notdetected`. `council-assign.sh` does not run
+the check.
 
-About a shell, the check can prove one present, and cannot prove one absent.
-`0.6.0` said here that it could not tell whether `Bash` is denied, and that
+About a shell, the check now proves one absent, for the shipped flags, from
+the CLI's list of the session's tools. Measured 2026-11-30 on Claude Code
+2.1.332, with the seat check's own prompt and `--output-format stream-json
+--verbose`: with the shipped seat flags the `init` message listed exactly
+`Glob Grep Read`; the refused `Read` was in `permission_denials`; and plain
+`--output-format json` carried no list at all, which is why the probe asks
+for the stream. With no `--tools`, the arms that separate the two things
+that remove a shell gave: no `--restricted` and nothing denied, 26 tools,
+`Bash` and `PowerShell` among them; no `--restricted` and `Bash` alone
+denied by name, 23 tools and no `Bash`; `--restricted` and nothing denied,
+18 tools and neither `Bash` nor `PowerShell`. So a tool denied by name is
+removed from the list, not kept and refused, and `--restricted` removes
+`Bash` and `PowerShell` by itself; a run carrying both, like the first one
+taken that day, cannot show which did it. Either way, a `Bash` absent from
+the list is read from the CLI's record. Before that, the check could prove a
+shell present and could not prove one absent, which is still all it can do
+under `--no-roster-check`.
+
+What the list does not show: that the calls after the check held the same
+tools, since it is read for one call, made with an output format the seats'
+own calls do not use; and that none of `Glob`, `Grep` and `Read` can be made
+to run a command, which rests on what those tools are and was not measured.
+Exact equality has a cost: a CLI release that adds a tool to every session,
+whatever `--tools` says, stops every run at the seat check until the plugin
+is updated or `--no-roster-check` is given, and that run then records only
+that no shell was detected.
+
+The earlier readings, which the 2026-11-30 one confirms and does not
+replace. `0.6.0` said here that it could not tell whether `Bash` is denied, and that
 this was not an omission to close by reading the CLI's record. That was true
 of absence only, and read too much into it. Measured 2026-11-23, three calls
 with `--output-format json`: with the shipped seat flags, and again with no
@@ -428,12 +469,14 @@ and leaves the file when it is not. Either is a fact the CLI or the disk
 holds, not the model's words, and the check refuses the run on either; what
 the seat says about its tools is not read. The converse does not hold: no
 entry and no file is what an absent shell gives, and also what a seat with a
-shell gives when it does not try. A pass therefore records that no shell was
-detected, which is not the same as no shell. The prompt the check sends is
+shell gives when it does not try. That is why, without the tool list, a pass
+records only that no shell was detected. The prompt the check sends is
 not the one measured on 2026-11-26 (it also asks for the read, and names the
 file by an absolute path in the run directory); whether it draws the attempt
 as that one did is shown by a run against the CLI, not by the tests, which
-use a stand-in.
+use a stand-in. The 2026-11-23 and 2026-11-26 readings were taken through
+`--output-format json` and carry no recorded CLI version; they have not been
+retaken through the stream.
 
 Four test files ship with the plugin: `definitions.sh` tests the text check,
 `permission-denials.sh` the per-run seat check, `repository-block.sh` what

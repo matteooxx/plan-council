@@ -2,11 +2,15 @@
 # Cross-attack, then arbitration, on a run produced by council-plan.sh.
 #
 # Usage: council-review.sh RUN_DIR [--arbitrate-only] [--no-seat-check]
+#                          [--no-roster-check]
 #   RUN_DIR           the directory council-plan.sh printed
 #   --arbitrate-only  reuse the attack-*.md files already in RUN_DIR and run
 #                     only the arbiter (for when the arbiter failed)
 #   --no-seat-check   skip calling each claude seat once, before each phase,
 #                     to read the CLI's record of a refused read of RUN_DIR
+#   --no-roster-check in the seat check, skip comparing the CLI's list of
+#                     each claude seat's tools with the one asked for; the
+#                     read and shell probes still run
 #
 # Each planner attacks the other plans with its own model. The attacks run in
 # parallel and are published only when all have finished, so no critic reads
@@ -18,15 +22,17 @@ SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd -P) || exit 1
 PLUGIN_ROOT=$(dirname "$SCRIPT_DIR")
 . "$SCRIPT_DIR/lib.sh"
 
-usage() { sed -n '2,13p' "$SCRIPT_DIR/council-review.sh" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,17p' "$SCRIPT_DIR/council-review.sh" | sed 's/^# \{0,1\}//'; }
 
 RUN=""
 ARBITRATE_ONLY=0
 SEAT_CHECK=1
+ROSTER_ARG=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --arbitrate-only) ARBITRATE_ONLY=1; shift ;;
     --no-seat-check) SEAT_CHECK=0; shift ;;
+    --no-roster-check) ROSTER_ARG=noroster; shift ;;
     -h|--help) usage; exit 0 ;;
     -*) council_die "unknown option: $1" ;;
     *) [ -z "$RUN" ] || council_die "only one run directory"; RUN=$1; shift ;;
@@ -283,7 +289,7 @@ if [ "$ARBITRATE_ONLY" -eq 0 ]; then
   # CLI's record must show a read there refused. Recorded in council.txt as
   # seatcheck.attack.
   if [ "$SEAT_CHECK" -eq 1 ]; then
-    council_seat_check "$ROOT" "$RUN" "$STAGE"
+    council_seat_check "$ROOT" "$RUN" "$STAGE" $ROSTER_ARG
   else
     council_seat_skip
   fi
@@ -367,7 +373,7 @@ council_require_deny_used arbiter
 # The seat check for the arbiter, recorded as seatcheck.arbitrate; a rerun
 # with --arbitrate-only replaces those lines.
 if [ "$SEAT_CHECK" -eq 1 ]; then
-  council_seat_check "$ROOT" "$RUN" "$STAGE"
+  council_seat_check "$ROOT" "$RUN" "$STAGE" $ROSTER_ARG
 else
   council_seat_skip
 fi
